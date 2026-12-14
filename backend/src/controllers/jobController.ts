@@ -82,11 +82,11 @@ export const createJobsBatch = async (req: Request, res: Response) => {
       }
 
       // ---------------------------------------------------------------------
-      // 2. Hard-delete ceiling: anything older than 45 days regardless, plus
+      // 2. Hard-delete ceiling: anything older than 15 days regardless, plus
       //    any already-inactive job that was last updated more than 14d ago.
-      //    Prevents the DB from keeping listings that died months ago.
+      //    Prevents the DB from keeping stale listings.
       // ---------------------------------------------------------------------
-      const postedCutoff = new Date(now.getTime() - 45 * 24 * 60 * 60 * 1000);
+      const postedCutoff = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
       const inactiveUpdatedCutoff = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
       const deletedRes = await Job.deleteMany({
         $or: [
@@ -95,7 +95,7 @@ export const createJobsBatch = async (req: Request, res: Response) => {
         ],
       });
       if (deletedRes.deletedCount) {
-        console.log(`🗑️  Hard-deleted ${deletedRes.deletedCount} jobs (posted<45d OR inactive>14d)`);
+        console.log(`🗑️  Hard-deleted ${deletedRes.deletedCount} jobs (posted>15d OR inactive>14d)`);
       }
 
       return res.status(200).json({
@@ -119,8 +119,10 @@ export const getJobs = async (req: Request, res: Response) => {
   try {
     const { page = 1, limit = 20, tag, search, remote, location, savedIds } = req.query;
     
+    const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
     const query: any = {
       active: true,
+      postedAt: { $gte: fifteenDaysAgo },
       title: { $not: SENIOR_TITLE_REGEX },
       description: { $not: HIGHER_EXPERIENCE_REGEX },
     };
@@ -171,19 +173,19 @@ export const getJobs = async (req: Request, res: Response) => {
 };
 
 // DELETE /api/jobs/cleanup
-// Remove jobs older than 30 days
+// Remove jobs older than 15 days
 export const cleanupOldJobs = async (req: Request, res: Response) => {
   try {
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    const fifteenDaysAgo = new Date();
+    fifteenDaysAgo.setDate(fifteenDaysAgo.getDate() - 15);
 
-    const result = await Job.deleteMany({ postedAt: { $lt: thirtyDaysAgo } });
+    const result = await Job.deleteMany({ postedAt: { $lt: fifteenDaysAgo } });
 
-    console.log(`🧹 Cleanup: Removed ${result.deletedCount} jobs older than 30 days`);
+    console.log(`🧹 Cleanup: Removed ${result.deletedCount} jobs older than 15 days`);
     res.status(200).json({
       message: 'Cleanup complete',
       deleted: result.deletedCount,
-      cutoffDate: thirtyDaysAgo.toISOString()
+      cutoffDate: fifteenDaysAgo.toISOString()
     });
   } catch (error) {
     console.error('Error in cleanupOldJobs:', error);

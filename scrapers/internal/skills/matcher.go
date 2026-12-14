@@ -1,6 +1,8 @@
 package skills
 
 import (
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -222,7 +224,7 @@ var softwareRoleKeywords = []string{
 func IsFresherJob(title, description string) bool {
 	text := strings.ToLower(strings.TrimSpace(title + " " + description))
 
-	if hasAnyKeyword(text, seniorKeywords) || hasAnyKeyword(text, higherExperiencePatterns) {
+	if hasAnyKeyword(text, seniorKeywords) || hasHigherExperience(text) {
 		return false
 	}
 
@@ -258,9 +260,11 @@ func IsFresherJob(title, description string) bool {
 var seniorKeywords = []string{
 	"senior", "sr", "sr.", "staff", "principal", "lead",
 	"manager", "head", "director", "architect", "vp", "president", "supervisor",
-	"mid senior", "mid-senior", "expert", "specialist", "consultant",
-	"sde 2", "sde ii", "sde 3", "sde iii", "software engineer ii", "software engineer iii",
+	"mid senior", "mid-senior", "mid-level", "mid level", "expert", "specialist", "consultant",
+	"sde 2", "sde2", "sde-2", "sde ii", "sde 3", "sde3", "sde-3", "sde iii",
+	"software engineer ii", "software engineer iii",
 	"developer ii", "developer iii", "engineer ii", "engineer iii",
+	"level 2", "level 3",
 }
 
 var higherExperiencePatterns = []string{
@@ -279,6 +283,37 @@ var higherExperiencePatterns = []string{
 	"2 years of experience", "3 years of experience", "4 years of experience", "5 years of experience",
 	"6 years of experience", "7 years of experience", "8 years of experience", "9 years of experience",
 	"10 years of experience",
+}
+
+var (
+	expRangeRe      = regexp.MustCompile(`\b(\d+)\s*(?:-|–|—|to)\s*(\d+)\s*(?:yrs?|years?)\b`)
+	expStandaloneRe = regexp.MustCompile(`\b([2-9]|\d{2,})\s*\+?\s*(?:yrs?|years?)\b`)
+)
+
+// hasHigherExperience returns true when text specifies a minimum experience >= 2 years,
+// including ranges like "2-4 yrs" or "2 to 5 years", while allowing fresher ranges like "0-2 years" or "1-2 years".
+func hasHigherExperience(text string) bool {
+	if hasAnyKeyword(text, higherExperiencePatterns) {
+		return true
+	}
+
+	// Check experience ranges (e.g. "2-4 yrs" or "1-3 yrs" -> reject; "0-2 years" or "1-2 years" -> allow).
+	cleaned := expRangeRe.ReplaceAllStringFunc(text, func(match string) string {
+		sub := expRangeRe.FindStringSubmatch(match)
+		if len(sub) >= 3 {
+			minYears, errMin := strconv.Atoi(sub[1])
+			maxYears, errMax := strconv.Atoi(sub[2])
+			if errMin == nil && errMax == nil && (minYears >= 2 || (minYears >= 1 && maxYears >= 3)) {
+				return " __REJECT_EXP__ "
+			}
+		}
+		return " "
+	})
+	if strings.Contains(cleaned, "__REJECT_EXP__") {
+		return true
+	}
+
+	return expStandaloneRe.MatchString(cleaned)
 }
 
 func hasAnyKeyword(text string, keywords []string) bool {

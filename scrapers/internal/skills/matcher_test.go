@@ -45,6 +45,48 @@ func TestIsFresherJob(t *testing.T) {
 			description: "Own backend services and mentor teammates.",
 			want:        false,
 		},
+		{
+			name:        "rejects 2-4 yrs range in title",
+			title:       "AI Native Software Engineer (Python, 2-4 yrs)",
+			description: "Click to apply on LinkedIn to view full description.",
+			want:        false,
+		},
+		{
+			name:        "rejects 2 to 5 yrs range in description",
+			title:       "Backend Developer",
+			description: "Requires 2 to 5 yrs of experience in Go.",
+			want:        false,
+		},
+		{
+			name:        "rejects 2+ yrs shorthand",
+			title:       "Frontend Developer (2+ yrs)",
+			description: "React and TypeScript.",
+			want:        false,
+		},
+		{
+			name:        "accepts 0-2 years range",
+			title:       "Software Developer (0-2 yrs)",
+			description: "Freshers welcome.",
+			want:        true,
+		},
+		{
+			name:        "accepts 1-2 years range",
+			title:       "Backend Engineer (1-2 years)",
+			description: "Early career role.",
+			want:        true,
+		},
+		{
+			name:        "rejects 1-3 yrs range",
+			title:       "Backend Developer (1-3 yrs)",
+			description: "Click to apply on LinkedIn.",
+			want:        false,
+		},
+		{
+			name:        "rejects mid-level and sde2 titles",
+			title:       "Mid-Level Software Engineer (SDE2)",
+			description: "Build backend services.",
+			want:        false,
+		},
 	}
 
 	for _, tt := range tests {

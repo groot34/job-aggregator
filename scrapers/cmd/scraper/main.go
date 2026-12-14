@@ -62,9 +62,15 @@ func runScrapers(siteParsers []parsers.Parser) {
 	}()
 
 	// Collect results
+	maxAgeCutoff := time.Now().AddDate(0, 0, -15)
 	var allFilteredJobs []models.Job
 	for jobs := range results {
 		for _, j := range jobs {
+			// Skip jobs older than 15 days
+			if !j.PostedAt.IsZero() && j.PostedAt.Before(maxAgeCutoff) {
+				continue
+			}
+
 			// Skill & Domain Filtering
 			// Check if it's a software job
 			fullText := j.Title + " " + j.Description + " " + strings.Join(j.Tags, " ")
