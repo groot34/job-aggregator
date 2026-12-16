@@ -110,6 +110,10 @@ func runScrapers(siteParsers []parsers.Parser) {
 	}
 
 	if len(allFilteredJobs) > 0 {
+		allFilteredJobs = parsers.FilterClosedLinkedInJobs(allFilteredJobs)
+	}
+
+	if len(allFilteredJobs) > 0 {
 		fmt.Printf("📦 Preparing to send %d valid jobs to backend...\n", len(allFilteredJobs))
 		if err := publisher.PublishJobs(allFilteredJobs); err != nil {
 			log.Printf("❌ Failed to publish jobs: %v\n", err)

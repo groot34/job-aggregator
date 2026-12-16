@@ -2,6 +2,8 @@ package parsers
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -29,6 +31,7 @@ func (p *LinkedInParser) Parse(arg string) ([]models.Job, error) {
 		"https://www.linkedin.com/jobs/search?keywords=remote%20software%20engineer&location=India&geoId=102713980&f_TPR=r86400&f_WT=2&f_E=1,2&position=1&pageNum=0",
 		"https://www.linkedin.com/jobs/search?keywords=Backend%20Developer&geoId=90009642&f_TPR=r86400&f_E=1,2&position=1&pageNum=0",
 		"https://www.linkedin.com/jobs/search?keywords=Web%20Developer%20or%20Frontend%20Developer%20or%20Back%20End%20Developer%20or%20Full%20Stack%20Engineer&geoId=105214831%2C105556991%2C112376381%2C114806696%2C115884833&f_TPR=r86400&f_E=1,2&position=1&pageNum=0",
+		"https://www.linkedin.com/jobs/search?keywords=Software%20Development%20Engineer%20I&geoId=102713980&f_TPR=r86400&f_E=1,2&position=1&pageNum=0",
 	}
 
 	var jobs []models.Job
@@ -45,6 +48,7 @@ func (p *LinkedInParser) Parse(arg string) ([]models.Job, error) {
 		Delay:       3 * time.Second,
 		RandomDelay: 1 * time.Second,
 	})
+	c.SetRequestTimeout(20 * time.Second)
 
 	// LinkedIn public job cards usually define this structure
 	c.OnHTML("ul.jobs-search__results-list li", func(e *colly.HTMLElement) {
@@ -153,4 +157,111 @@ func visitWithRetry(c *colly.Collector, targetURL string, maxRetries int, baseDe
 		}
 	}
 	return err
+}
+
+const (
+	linkedInDetailCheckDelay      = 1500 * time.Millisecond
+	linkedInDetailCheckMaxBudget  = 2 * time.Minute
+	linkedInMaxConsecutive429s    = 3
+)
+
+// FilterClosedLinkedInJobs verifies filtered LinkedIn jobs against LinkedIn's
+// public guest job-posting endpoint and drops any listing that is closed
+// ("No longer accepting applications" / "closed-job") or removed (404/410).
+// It fails open on 429 rate limits or transient network errors so valid jobs
+// are never lost.
+func FilterClosedLinkedInJobs(jobs []models.Job) []models.Job {
+	client := &http.Client{Timeout: 10 * time.Second}
+	return filterClosedLinkedInJobsWithClient(jobs, client, linkedInDetailCheckDelay, linkedInDetailCheckMaxBudget)
+}
+
+func filterClosedLinkedInJobsWithClient(
+	jobs []models.Job,
+	client *http.Client,
+	delay time.Duration,
+	maxBudget time.Duration,
+) []models.Job {
+	var result []models.Job
+	start := time.Now()
+	consecutive429s := 0
+	dropped := 0
+	abortedForRateLimit := false
+
+	for i, job := range jobs {
+		if job.Source != "LinkedIn" || abortedForRateLimit || time.Since(start) >= maxBudget {
+			result = append(result, job)
+			continue
+		}
+
+		rawID := strings.TrimPrefix(job.ID, "li-")
+		if rawID == "" || rawID == job.ID {
+			rawID = getIDFromURL(job.URL)
+		}
+		if rawID == "" {
+			result = append(result, job)
+			continue
+		}
+
+		if i > 0 && delay > 0 {
+			time.Sleep(delay)
+		}
+
+		closed, rateLimited := isLinkedInJobClosed(client, rawID)
+		if rateLimited {
+			consecutive429s++
+			if consecutive429s >= linkedInMaxConsecutive429s {
+				fmt.Println("⏳ LinkedIn detail check rate-limited; keeping remaining jobs for this run")
+				abortedForRateLimit = true
+			}
+			result = append(result, job)
+			continue
+		}
+		consecutive429s = 0
+
+		if closed {
+			dropped++
+			continue
+		}
+		result = append(result, job)
+	}
+
+	if dropped > 0 {
+		fmt.Printf("🚫 Dropped %d closed LinkedIn jobs\n", dropped)
+	}
+	return result
+}
+
+func isLinkedInJobClosed(client *http.Client, jobID string) (closed bool, rateLimited bool) {
+	endpoint := "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/" + jobID
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false, false
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return false, true
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return true, false
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, false
+	}
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return false, false
+	}
+	body := string(bodyBytes)
+	lower := strings.ToLower(body)
+	return IsClosedListing(body) || strings.Contains(lower, "closed-job"), false
 }

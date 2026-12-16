@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gocolly/colly/v2"
+	"github.com/groot34/job-aggregator/scraper/internal/models"
 )
 
 type retryRoundTripper struct {
@@ -71,5 +72,81 @@ func TestVisitWithRetryOn429(t *testing.T) {
 	}
 	if got := rt.attempts.Load(); got != 2 {
 		t.Fatalf("expected 2 attempts, got %d", got)
+	}
+}
+
+type detailRoundTripper struct {
+	handlers map[string]func(*http.Request) *http.Response
+	calls    atomic.Int32
+}
+
+func (rt *detailRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.calls.Add(1)
+	for suffix, fn := range rt.handlers {
+		if strings.HasSuffix(req.URL.Path, suffix) {
+			return fn(req), nil
+		}
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader("<div>Apply now</div>")),
+		Header:     make(http.Header),
+		Request:    req,
+	}, nil
+}
+
+func TestFilterClosedLinkedInJobs(t *testing.T) {
+	rt := &detailRoundTripper{
+		handlers: map[string]func(*http.Request) *http.Response{
+			"/1001": func(req *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`<figcaption class="closed-job">No longer accepting applications</figcaption>`)),
+					Header:     make(http.Header),
+					Request:    req,
+				}
+			},
+			"/1002": func(req *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+					Request:    req,
+				}
+			},
+			"/1003": func(req *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`<button>Apply</button>`)),
+					Header:     make(http.Header),
+					Request:    req,
+				}
+			},
+			"/1004": func(req *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+					Request:    req,
+				}
+			},
+		},
+	}
+
+	client := &http.Client{Transport: rt}
+	jobs := []models.Job{
+		{ID: "li-1001", Source: "LinkedIn", Title: "Closed Text Job"},
+		{ID: "li-1002", Source: "LinkedIn", Title: "Deleted 404 Job"},
+		{ID: "li-1003", Source: "LinkedIn", Title: "Open Job"},
+		{ID: "li-1004", Source: "LinkedIn", Title: "Rate Limited Job"},
+		{ID: "yc-999", Source: "YCombinator", Title: "Non-LinkedIn Job"},
+	}
+
+	filtered := filterClosedLinkedInJobsWithClient(jobs, client, 0, time.Minute)
+	if len(filtered) != 3 {
+		t.Fatalf("expected 3 jobs kept, got %d: %+v", len(filtered), filtered)
+	}
+	if filtered[0].ID != "li-1003" || filtered[1].ID != "li-1004" || filtered[2].ID != "yc-999" {
+		t.Fatalf("unexpected kept jobs: %+v", filtered)
 	}
 }

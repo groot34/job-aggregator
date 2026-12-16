@@ -60,10 +60,10 @@ export const createJobsBatch = async (req: Request, res: Response) => {
 
       // ---------------------------------------------------------------------
       // 1. Mark-stale: any job from the scraped sources that was NOT re-seen
-      //    in this batch AND has not been scraped in the last ~36h (≈3 cron
+      //    in this batch AND has not been scraped in the last ~24h (2 cron
       //    cycles at 12h intervals) is very likely "no longer on the site".
       // ---------------------------------------------------------------------
-      const recentlyScrapedCutoff = new Date(now.getTime() - 36 * 60 * 60 * 1000);
+      const recentlyScrapedCutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       let staled = 0;
       if (sourcesInBatch.length > 0) {
         const staleRes = await Job.updateMany(
