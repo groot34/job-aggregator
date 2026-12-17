@@ -63,6 +63,7 @@ func runScrapers(siteParsers []parsers.Parser) {
 
 	// Collect results
 	maxAgeCutoff := time.Now().AddDate(0, 0, -15)
+	seenJobs := make(map[string]bool)
 	var allFilteredJobs []models.Job
 	for jobs := range results {
 		for _, j := range jobs {
@@ -70,6 +71,13 @@ func runScrapers(siteParsers []parsers.Parser) {
 			if !j.PostedAt.IsZero() && j.PostedAt.Before(maxAgeCutoff) {
 				continue
 			}
+
+			// Deduplicate across parsers/reposts by normalized title + company
+			dedupeKey := strings.ToLower(strings.TrimSpace(j.Title)) + "|" + strings.ToLower(strings.TrimSpace(j.Company))
+			if seenJobs[dedupeKey] {
+				continue
+			}
+			seenJobs[dedupeKey] = true
 
 			// Skill & Domain Filtering
 			// Check if it's a software job

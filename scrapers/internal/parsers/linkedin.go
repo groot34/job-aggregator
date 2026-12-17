@@ -36,6 +36,7 @@ func (p *LinkedInParser) Parse(arg string) ([]models.Job, error) {
 
 	var jobs []models.Job
 	seenJobIDs := make(map[string]bool)
+	seenTitleCompany := make(map[string]bool)
 
 	c := colly.NewCollector(
 		// LinkedIn is sensitive to User-Agents. Use a standard one.
@@ -72,6 +73,12 @@ func (p *LinkedInParser) Parse(arg string) ([]models.Job, error) {
 			return
 		}
 		seenJobIDs[jobID] = true
+
+		dedupeKey := strings.ToLower(strings.TrimSpace(title)) + "|" + strings.ToLower(strings.TrimSpace(company))
+		if seenTitleCompany[dedupeKey] {
+			return
+		}
+		seenTitleCompany[dedupeKey] = true
 
 		postedAt := time.Now()
 		if dateStr != "" {
