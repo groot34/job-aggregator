@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { Job } from '../types/job';
-import { X, MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck } from 'lucide-react';
+import { X, MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck, CheckCircle2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 
 interface JobDrawerProps {
@@ -9,9 +9,21 @@ interface JobDrawerProps {
   onClose: () => void;
   isSaved: boolean;
   onToggleSave: () => void;
+  isApplied?: boolean;
+  onToggleApplied?: () => void;
+  onApplyClick?: (job: Job) => void;
 }
 
-export default function JobDrawer({ job, isOpen, onClose, isSaved, onToggleSave }: JobDrawerProps) {
+export default function JobDrawer({
+  job,
+  isOpen,
+  onClose,
+  isSaved,
+  onToggleSave,
+  isApplied = false,
+  onToggleApplied,
+  onApplyClick,
+}: JobDrawerProps) {
   // Prevent body scroll when drawer is open
   useEffect(() => {
     if (isOpen) {
@@ -112,19 +124,35 @@ export default function JobDrawer({ job, isOpen, onClose, isSaved, onToggleSave 
 
           {/* Footer */}
           {job && (
-             <div className="p-4 border-t border-gray-200 bg-gray-50 flex items-center justify-between sticky bottom-0">
+             <div className="p-4 border-t border-gray-200 bg-gray-50 flex items-center justify-between gap-3 sticky bottom-0">
                <div>
                  <p className="text-xs text-gray-500">Scraped on {new Date(job.scrapedAt).toLocaleDateString()}</p>
                </div>
-               <a
-                 href={job.url}
-                 target="_blank"
-                 rel="noopener noreferrer"
-                 className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg shadow-sm transition-colors flex items-center"
-               >
-                 Apply Externally
-                 <ExternalLink className="w-4 h-4 ml-2" />
-               </a>
+               <div className="flex items-center gap-2">
+                 {onToggleApplied && (
+                   <button
+                     onClick={onToggleApplied}
+                     className={`px-4 py-3 text-sm font-semibold rounded-lg border transition-colors flex items-center gap-1.5 ${
+                       isApplied
+                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                         : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+                     }`}
+                   >
+                     <CheckCircle2 className="w-4 h-4" />
+                     {isApplied ? 'Applied' : 'Mark Applied'}
+                   </button>
+                 )}
+                 <a
+                   href={job.url}
+                   target="_blank"
+                   rel="noopener noreferrer"
+                   onClick={() => onApplyClick?.(job)}
+                   className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg shadow-sm transition-colors flex items-center"
+                 >
+                   Apply Externally
+                   <ExternalLink className="w-4 h-4 ml-2" />
+                 </a>
+               </div>
              </div>
           )}
         </div>

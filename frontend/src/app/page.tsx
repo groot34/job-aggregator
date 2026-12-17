@@ -6,8 +6,13 @@ import { Job, JobResponse } from '@/types/job';
 import JobCard from '@/components/JobCard';
 import JobCardSkeleton from '@/components/JobCardSkeleton';
 import JobDrawer from '@/components/JobDrawer';
+import ApplyConfirmModal from '@/components/ApplyConfirmModal';
+import RemoveConfirmModal from '@/components/RemoveConfirmModal';
 import { useSavedJobs } from '@/hooks/useSavedJobs';
-import { Search, MapPin, Briefcase } from 'lucide-react';
+import { useAppliedJobs } from '@/hooks/useAppliedJobs';
+import { Search, MapPin, Briefcase, CheckCircle2 } from 'lucide-react';
+
+type ActiveTab = 'all' | 'saved' | 'applied';
 
 export default function Home() {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -20,23 +25,30 @@ export default function Home() {
   const [search, setSearch] = useState('');
   const [location, setLocation] = useState('');
   const [remoteOnly, setRemoteOnly] = useState(false);
-  const [showSavedOnly, setShowSavedOnly] = useState(false);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('all');
 
-  // Drawer
+  // Drawer & Removal warning modal
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<{ job: Job; listType: 'saved' | 'applied' } | null>(null);
 
-  const { savedJobIds, toggleSave, isSaved, isLoaded } = useSavedJobs();
+  const { savedJobIds, toggleSave, isSaved, isLoaded: savedLoaded } = useSavedJobs();
+  const {
+    appliedJobIds,
+    isApplied,
+    getAppliedAt,
+    markApplied,
+    unmarkApplied,
+    pendingJob,
+    showConfirmModal,
+    startApplyPrompt,
+    clearPendingPrompt,
+    isLoaded: appliedLoaded,
+  } = useAppliedJobs();
+
+  const isLoaded = savedLoaded && appliedLoaded;
+  const showSavedOnly = activeTab === 'saved';
 
   const fetchJobs = async () => {
-    // If showSavedOnly is true and there are no saved jobs, don't fetch, just clear.
-    if (showSavedOnly && savedJobIds.length === 0) {
-      setJobs([]);
-      setTotal(0);
-      setTotalPages(0);
-      setLoading(false);
-      return;
-    }
-
     setLoading(true);
     // Add artificial delay for skeleton demo
     await new Promise(resolve => setTimeout(resolve, 300));
@@ -45,8 +57,17 @@ export default function Home() {
       const params: any = { page, limit: 12, search };
       if (remoteOnly) params.remote = 'true';
       if (location) params.location = location;
-      if (showSavedOnly && savedJobIds.length > 0) {
-        params.savedIds = savedJobIds.join(',');
+      if (showSavedOnly) {
+        params.saved = 'true';
+        if (savedJobIds.length > 0) {
+          params.savedIds = savedJobIds.join(',');
+        }
+      }
+      if (activeTab === 'applied') {
+        params.applied = 'true';
+        if (appliedJobIds.length > 0) {
+          params.appliedIds = appliedJobIds.join(',');
+        }
       }
 
       const res = await api.get<JobResponse>('/jobs', { params });
@@ -63,16 +84,90 @@ export default function Home() {
   useEffect(() => {
     if (!isLoaded) return;
     fetchJobs();
-  }, [page, search, remoteOnly, location, showSavedOnly, isLoaded]); // Refetch when filters change
+  }, [page, search, remoteOnly, location, activeTab, isLoaded]); // Refetch when filters change
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     setPage(1); // Reset to page 1 on new search
   };
 
-  const handleToggleSave = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const executeToggleSave = async (id: string) => {
+    const nextSaved = !isSaved(id);
     toggleSave(id);
+    if (!nextSaved && activeTab === 'saved') {
+      setJobs((prev) => prev.filter((j) => j._id !== id));
+      setTotal((prev) => Math.max(0, prev - 1));
+    }
+    try {
+      await api.patch(`/jobs/${id}/saved`, { saved: nextSaved });
+    } catch (err) {
+      console.error('Failed to persist saved status', err);
+    }
+  };
+
+  const handleToggleSave = (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const job = jobs.find((j) => j._id === id) || (selectedJob?._id === id ? selectedJob : null);
+    const currentlySaved = Boolean(job?.saved || isSaved(id));
+    if (currentlySaved && job) {
+      setPendingRemove({ job, listType: 'saved' });
+      return;
+    }
+    executeToggleSave(id);
+  };
+
+  const handleMarkApplied = async (id: string) => {
+    markApplied(id);
+    if (activeTab === 'all') {
+      setJobs((prev) => prev.filter((j) => j._id !== id));
+      setTotal((prev) => Math.max(0, prev - 1));
+    }
+    try {
+      await api.patch(`/jobs/${id}/applied`, { applied: true });
+    } catch (err) {
+      console.error('Failed to persist applied status', err);
+    }
+  };
+
+  const executeUnmarkApplied = async (id: string) => {
+    unmarkApplied(id);
+    if (activeTab === 'applied') {
+      setJobs((prev) => prev.filter((j) => j._id !== id));
+      setTotal((prev) => Math.max(0, prev - 1));
+    }
+    try {
+      await api.patch(`/jobs/${id}/applied`, { applied: false });
+    } catch (err) {
+      console.error('Failed to clear applied status', err);
+    }
+  };
+
+  const handleUnmarkApplied = async (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const job = jobs.find((j) => j._id === id) || (selectedJob?._id === id ? selectedJob : null);
+    if (job) {
+      setPendingRemove({ job, listType: 'applied' });
+      return;
+    }
+    await executeUnmarkApplied(id);
+  };
+
+  const handleConfirmRemove = async () => {
+    if (!pendingRemove) return;
+    const { job, listType } = pendingRemove;
+    setPendingRemove(null);
+    if (listType === 'saved') {
+      await executeToggleSave(job._id);
+    } else {
+      await executeUnmarkApplied(job._id);
+    }
+  };
+
+  const handleConfirmApplied = async () => {
+    if (!pendingJob) return;
+    const id = pendingJob._id;
+    clearPendingPrompt();
+    await handleMarkApplied(id);
   };
 
   return (
@@ -160,10 +255,22 @@ export default function Home() {
                    <input
                      type="checkbox"
                      className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 group-hover:border-blue-500"
-                     checked={showSavedOnly}
-                     onChange={(e) => { setShowSavedOnly(e.target.checked); setPage(1); }}
+                     checked={activeTab === 'saved'}
+                     onChange={(e) => { setActiveTab(e.target.checked ? 'saved' : 'all'); setPage(1); }}
                    />
                    <span className="ml-2 text-sm font-medium text-gray-700 group-hover:text-gray-900">Show Saved Jobs</span>
+                 </label>
+               </div>
+
+               <div className="pt-4 border-t border-gray-100">
+                 <label className="flex items-center cursor-pointer group">
+                   <input
+                     type="checkbox"
+                     className="w-4 h-4 text-emerald-600 border-gray-300 rounded focus:ring-emerald-500 group-hover:border-emerald-500"
+                     checked={activeTab === 'applied'}
+                     onChange={(e) => { setActiveTab(e.target.checked ? 'applied' : 'all'); setPage(1); }}
+                   />
+                   <span className="ml-2 text-sm font-medium text-gray-700 group-hover:text-gray-900">Show Applied Jobs</span>
                  </label>
                </div>
             </div>
@@ -173,7 +280,7 @@ export default function Home() {
                 setSearch('');
                 setLocation('');
                 setRemoteOnly(false);
-                setShowSavedOnly(false);
+                setActiveTab('all');
                 setPage(1);
               }}
               className="mt-8 w-full py-2 px-4 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
@@ -185,13 +292,45 @@ export default function Home() {
 
         {/* Main Job List */}
         <div className="flex-1 min-w-0">
-          <div className="flex items-center justify-between mb-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
             <h2 className="text-xl font-semibold text-gray-800">
-              {showSavedOnly ? 'Your Saved Jobs' : 'Fresh Opportunities'}
+              {activeTab === 'applied'
+                ? 'Applied Jobs'
+                : activeTab === 'saved'
+                ? 'Your Saved Jobs'
+                : 'Fresh Opportunities'}
               <span className="ml-3 text-sm font-medium text-gray-500 bg-gray-200/60 px-2.5 py-0.5 rounded-full">
                 {total} {total === 1 ? 'job' : 'jobs'}
               </span>
             </h2>
+
+            <div className="inline-flex bg-white border border-gray-200 rounded-lg p-1 shadow-sm self-start">
+              <button
+                onClick={() => { setActiveTab('all'); setPage(1); }}
+                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
+                  activeTab === 'all' ? 'bg-blue-600 text-white' : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                All Jobs
+              </button>
+              <button
+                onClick={() => { setActiveTab('saved'); setPage(1); }}
+                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
+                  activeTab === 'saved' ? 'bg-blue-600 text-white' : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Saved ({savedJobIds.length})
+              </button>
+              <button
+                onClick={() => { setActiveTab('applied'); setPage(1); }}
+                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors flex items-center gap-1.5 ${
+                  activeTab === 'applied' ? 'bg-emerald-600 text-white' : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                Applied{appliedJobIds.length > 0 ? ` (${appliedJobIds.length})` : ''}
+              </button>
+            </div>
           </div>
 
           {loading ? (
@@ -212,8 +351,12 @@ export default function Home() {
                   key={job._id} 
                   job={job} 
                   onClick={setSelectedJob} 
-                  isSaved={isSaved(job._id)} 
-                  onToggleSave={handleToggleSave} 
+                  isSaved={Boolean(job.saved || isSaved(job._id))} 
+                  onToggleSave={handleToggleSave}
+                  isApplied={Boolean(job.applied || isApplied(job._id))}
+                  appliedAt={job.appliedAt || getAppliedAt(job._id)}
+                  onApplyClick={startApplyPrompt}
+                  onUnmarkApplied={handleUnmarkApplied}
                 />
               ))}
             </div>
@@ -294,8 +437,33 @@ export default function Home() {
         job={selectedJob} 
         isOpen={selectedJob !== null} 
         onClose={() => setSelectedJob(null)} 
-        isSaved={selectedJob ? isSaved(selectedJob._id) : false}
-        onToggleSave={() => selectedJob && toggleSave(selectedJob._id)}
+        isSaved={selectedJob ? Boolean(selectedJob.saved || isSaved(selectedJob._id)) : false}
+        onToggleSave={() => selectedJob && handleToggleSave(selectedJob._id)}
+        isApplied={selectedJob ? Boolean(selectedJob.applied || isApplied(selectedJob._id)) : false}
+        onToggleApplied={() => {
+          if (!selectedJob) return;
+          if (selectedJob.applied || isApplied(selectedJob._id)) {
+            handleUnmarkApplied(selectedJob._id);
+          } else {
+            handleMarkApplied(selectedJob._id);
+          }
+        }}
+        onApplyClick={startApplyPrompt}
+      />
+
+      <ApplyConfirmModal
+        job={pendingJob}
+        isOpen={showConfirmModal}
+        onConfirm={handleConfirmApplied}
+        onDismiss={clearPendingPrompt}
+      />
+
+      <RemoveConfirmModal
+        job={pendingRemove?.job ?? null}
+        listType={pendingRemove?.listType ?? null}
+        isOpen={pendingRemove !== null}
+        onConfirm={handleConfirmRemove}
+        onCancel={() => setPendingRemove(null)}
       />
     </main>
   );

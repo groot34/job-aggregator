@@ -1,6 +1,6 @@
 import React from 'react';
 import { Job } from '../types/job';
-import { MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck } from 'lucide-react';
+import { MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck, CheckCircle2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 
 interface JobCardProps {
@@ -8,9 +8,22 @@ interface JobCardProps {
   onClick: (job: Job) => void;
   isSaved: boolean;
   onToggleSave: (id: string, e: React.MouseEvent) => void;
+  isApplied?: boolean;
+  appliedAt?: string;
+  onApplyClick?: (job: Job) => void;
+  onUnmarkApplied?: (id: string, e: React.MouseEvent) => void;
 }
 
-const JobCard: React.FC<JobCardProps> = ({ job, onClick, isSaved, onToggleSave }) => {
+const JobCard: React.FC<JobCardProps> = ({
+  job,
+  onClick,
+  isSaved,
+  onToggleSave,
+  isApplied = false,
+  appliedAt,
+  onApplyClick,
+  onUnmarkApplied,
+}) => {
   return (
     <div 
       className="bg-white border border-gray-200 rounded-xl p-6 hover:shadow-lg transition-shadow duration-300 flex flex-col justify-between h-full group relative overflow-hidden cursor-pointer"
@@ -31,9 +44,20 @@ const JobCard: React.FC<JobCardProps> = ({ job, onClick, isSaved, onToggleSave }
       <div>
         <div className="flex justify-between items-start mb-4 pr-10">
           <div>
-            <span className="inline-block px-2 py-1 text-xs font-medium text-blue-600 bg-blue-50 rounded-full mb-2">
-              {job.source}
-            </span>
+            <div className="flex items-center gap-2 flex-wrap mb-2">
+              <span className="inline-block px-2 py-1 text-xs font-medium text-blue-600 bg-blue-50 rounded-full">
+                {job.source}
+              </span>
+              {isApplied && (
+                <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Applied
+                  {(appliedAt || job.appliedAt) && !isNaN(new Date(appliedAt || job.appliedAt || '').getTime())
+                    ? ` ${formatDistanceToNow(new Date(appliedAt || job.appliedAt || ''), { addSuffix: true })}`
+                    : ''}
+                </span>
+              )}
+            </div>
             <h3 className="text-lg font-bold text-gray-900 leading-tight group-hover:text-blue-600 transition-colors">
               {job.title}
             </h3>
@@ -76,16 +100,43 @@ const JobCard: React.FC<JobCardProps> = ({ job, onClick, isSaved, onToggleSave }
         </div>
       </div>
 
-      <a 
-        href={job.url} 
-        target="_blank" 
-        rel="noopener noreferrer"
-        onClick={(e) => e.stopPropagation()}
-        className="block w-full bg-gray-900 hover:bg-blue-600 text-white text-center font-semibold py-2.5 rounded-lg transition-colors flex items-center justify-center group-hover:shadow-md"
-      >
-        Apply Now
-        <ExternalLink className="w-4 h-4 ml-2" />
-      </a>
+      {isApplied ? (
+        <div className="flex items-center gap-2">
+          <a
+            href={job.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white text-center font-semibold py-2.5 rounded-lg transition-colors flex items-center justify-center"
+          >
+            View Posting
+            <ExternalLink className="w-4 h-4 ml-2" />
+          </a>
+          {onUnmarkApplied && (
+            <button
+              onClick={(e) => onUnmarkApplied(job._id, e)}
+              className="px-3 py-2.5 text-xs font-medium text-gray-600 hover:text-red-600 bg-gray-100 hover:bg-red-50 rounded-lg transition-colors"
+              title="Move back out of Applied"
+            >
+              Unmark
+            </button>
+          )}
+        </div>
+      ) : (
+        <a
+          href={job.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => {
+            e.stopPropagation();
+            onApplyClick?.(job);
+          }}
+          className="block w-full bg-gray-900 hover:bg-blue-600 text-white text-center font-semibold py-2.5 rounded-lg transition-colors flex items-center justify-center group-hover:shadow-md"
+        >
+          Apply Now
+          <ExternalLink className="w-4 h-4 ml-2" />
+        </a>
+      )}
     </div>
   );
 };

@@ -12,6 +12,8 @@ export interface Job {
   remote: boolean;
   tags: string[];
   active: boolean;
+  applied?: boolean;
+  appliedAt?: string;
 }
 
 export interface JobResponse {
