@@ -14,6 +14,9 @@ export interface IJob extends Document {
   salary?: string;
   tags: string[];
   active: boolean;
+  saved: boolean;
+  applied: boolean;
+  appliedAt?: Date;
 }
 
 const JobSchema: Schema = new Schema({
@@ -30,6 +33,9 @@ const JobSchema: Schema = new Schema({
   salary: { type: String },
   tags: { type: [String], index: true },
   active: { type: Boolean, default: true },
+  saved: { type: Boolean, default: false, index: true },
+  applied: { type: Boolean, default: false, index: true },
+  appliedAt: { type: Date },
 });
 
 // Composite index for deduplication safety

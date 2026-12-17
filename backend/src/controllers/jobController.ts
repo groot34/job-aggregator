@@ -16,7 +16,16 @@ export const createJobsBatch = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'Payload must be an array of jobs' });
     }
 
-    const operations = jobs.map((job) => {
+    // Deduplicate incoming batch by normalized title + company
+    const seenTitleCompany = new Set<string>();
+    const uniqueJobs = jobs.filter((job) => {
+      const key = `${String(job.title ?? '').trim().toLowerCase()}|${String(job.company ?? '').trim().toLowerCase()}`;
+      if (seenTitleCompany.has(key)) return false;
+      seenTitleCompany.add(key);
+      return true;
+    });
+
+    const operations = uniqueJobs.map((job) => {
       // Fields that should be written only on first insert and never overwritten
       // by subsequent re-scrapes (otherwise postedAt keeps jumping to "Now"
       // every run and we lose the real age of a listing).
@@ -84,11 +93,13 @@ export const createJobsBatch = async (req: Request, res: Response) => {
       // ---------------------------------------------------------------------
       // 2. Hard-delete ceiling: anything older than 15 days regardless, plus
       //    any already-inactive job that was last updated more than 14d ago.
-      //    Prevents the DB from keeping stale listings.
+      //    Never delete jobs the user has marked as applied or saved.
       // ---------------------------------------------------------------------
       const postedCutoff = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
       const inactiveUpdatedCutoff = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
       const deletedRes = await Job.deleteMany({
+        applied: { $ne: true },
+        saved: { $ne: true },
         $or: [
           { postedAt: { $lt: postedCutoff } },
           { active: false, updatedAt: { $lt: inactiveUpdatedCutoff } },
@@ -96,6 +107,34 @@ export const createJobsBatch = async (req: Request, res: Response) => {
       });
       if (deletedRes.deletedCount) {
         console.log(`🗑️  Hard-deleted ${deletedRes.deletedCount} jobs (posted>15d OR inactive>14d)`);
+      }
+
+      // ---------------------------------------------------------------------
+      // 3. Deduplicate existing DB rows with identical (title, company),
+      //    keeping applied/saved jobs first, then the most recently scraped copy.
+      // ---------------------------------------------------------------------
+      const dupGroups = await Job.aggregate([
+        { $sort: { applied: -1, saved: -1, scrapedAt: -1, postedAt: -1 } },
+        {
+          $group: {
+            _id: {
+              title: { $toLower: { $trim: { input: '$title' } } },
+              company: { $toLower: { $trim: { input: '$company' } } },
+            },
+            ids: { $push: '$_id' },
+            count: { $sum: 1 },
+          },
+        },
+        { $match: { count: { $gt: 1 } } },
+      ]);
+      const dupIdsToDelete = dupGroups.flatMap((g) => g.ids.slice(1));
+      if (dupIdsToDelete.length > 0) {
+        await Job.deleteMany({
+          _id: { $in: dupIdsToDelete },
+          applied: { $ne: true },
+          saved: { $ne: true },
+        });
+        console.log(`🧹 Deduplicated ${dupIdsToDelete.length} duplicate job listings`);
       }
 
       return res.status(200).json({
@@ -117,20 +156,36 @@ export const createJobsBatch = async (req: Request, res: Response) => {
 // GET /api/jobs
 export const getJobs = async (req: Request, res: Response) => {
   try {
-    const { page = 1, limit = 20, tag, search, remote, location, savedIds } = req.query;
-    
+    const { page = 1, limit = 20, tag, search, remote, location, saved, savedIds, applied, appliedIds } = req.query;
+
+    const showAppliedOnly = applied === 'true';
+    const showSavedOnly = saved === 'true';
     const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
-    const query: any = {
-      active: true,
-      postedAt: { $gte: fifteenDaysAgo },
-      title: { $not: SENIOR_TITLE_REGEX },
-      description: { $not: HIGHER_EXPERIENCE_REGEX },
-    };
-    
-    if (savedIds) {
-      const ids = (savedIds as string).split(',').filter(Boolean);
-      if (ids.length > 0) {
-        query._id = { $in: ids };
+
+    let query: any;
+    if (showAppliedOnly) {
+      const ids = typeof appliedIds === 'string' ? appliedIds.split(',').filter(Boolean) : [];
+      query = ids.length > 0
+        ? { $or: [{ applied: true }, { _id: { $in: ids } }] }
+        : { applied: true };
+    } else if (showSavedOnly) {
+      const ids = typeof savedIds === 'string' ? savedIds.split(',').filter(Boolean) : [];
+      query = ids.length > 0
+        ? { $or: [{ saved: true }, { _id: { $in: ids } }] }
+        : { saved: true };
+    } else {
+      query = {
+        active: true,
+        applied: { $ne: true },
+        postedAt: { $gte: fifteenDaysAgo },
+        title: { $not: SENIOR_TITLE_REGEX },
+        description: { $not: HIGHER_EXPERIENCE_REGEX },
+      };
+      if (savedIds) {
+        const ids = (savedIds as string).split(',').filter(Boolean);
+        if (ids.length > 0) {
+          query._id = { $in: ids };
+        }
       }
     }
 
@@ -147,14 +202,24 @@ export const getJobs = async (req: Request, res: Response) => {
     }
 
     if (search) {
-      query.$or = [
+      const searchConditions = [
         { title: { $regex: search, $options: 'i' } },
         { company: { $regex: search, $options: 'i' } }
       ];
+      if (query.$or) {
+        query.$and = [{ $or: query.$or }, { $or: searchConditions }];
+        delete query.$or;
+      } else {
+        query.$or = searchConditions;
+      }
     }
 
+    const sortOrder: Record<string, 1 | -1> = showAppliedOnly
+      ? { appliedAt: -1, postedAt: -1 }
+      : { postedAt: -1 };
+
     const jobs = await Job.find(query)
-      .sort({ postedAt: -1 })
+      .sort(sortOrder)
       .skip((Number(page) - 1) * Number(limit))
       .limit(Number(limit));
 
@@ -172,14 +237,71 @@ export const getJobs = async (req: Request, res: Response) => {
   }
 };
 
+// PATCH /api/jobs/:id/saved
+// Mark or unmark a job as saved so it is preserved from age/stale cleanup
+export const setJobSaved = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const saved = req.body?.saved !== false;
+
+    const job = await Job.findByIdAndUpdate(
+      id,
+      { $set: { saved } },
+      { new: true }
+    );
+
+    if (!job) {
+      return res.status(404).json({ message: 'Job not found' });
+    }
+
+    res.status(200).json({ job });
+  } catch (error) {
+    console.error('Error in setJobSaved:', error);
+    res.status(500).json({ message: 'Error updating saved status' });
+  }
+};
+
+// PATCH /api/jobs/:id/applied
+// Mark or unmark a job as applied so it is preserved from age/stale cleanup
+export const setJobApplied = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const applied = req.body?.applied !== false;
+
+    const job = await Job.findByIdAndUpdate(
+      id,
+      {
+        $set: {
+          applied,
+          appliedAt: applied ? new Date() : null,
+        },
+      },
+      { new: true }
+    );
+
+    if (!job) {
+      return res.status(404).json({ message: 'Job not found' });
+    }
+
+    res.status(200).json({ job });
+  } catch (error) {
+    console.error('Error in setJobApplied:', error);
+    res.status(500).json({ message: 'Error updating applied status' });
+  }
+};
+
 // DELETE /api/jobs/cleanup
-// Remove jobs older than 15 days
+// Remove jobs older than 15 days (excluding applied and saved jobs)
 export const cleanupOldJobs = async (req: Request, res: Response) => {
   try {
     const fifteenDaysAgo = new Date();
     fifteenDaysAgo.setDate(fifteenDaysAgo.getDate() - 15);
 
-    const result = await Job.deleteMany({ postedAt: { $lt: fifteenDaysAgo } });
+    const result = await Job.deleteMany({
+      applied: { $ne: true },
+      saved: { $ne: true },
+      postedAt: { $lt: fifteenDaysAgo },
+    });
 
     console.log(`🧹 Cleanup: Removed ${result.deletedCount} jobs older than 15 days`);
     res.status(200).json({
