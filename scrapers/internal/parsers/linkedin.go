@@ -33,6 +33,7 @@ func (p *LinkedInParser) Parse(arg string) ([]models.Job, error) {
 		"https://www.linkedin.com/jobs/search?keywords=Web%20Developer%20or%20Frontend%20Developer%20or%20Back%20End%20Developer%20or%20Full%20Stack%20Engineer&geoId=105214831%2C105556991%2C112376381%2C114806696%2C115884833&f_TPR=r86400&f_E=1,2&position=1&pageNum=0",
 		"https://www.linkedin.com/jobs/search?keywords=Software%20Development%20Engineer%20I&geoId=102713980&f_TPR=r604800&f_E=1,2&position=1&pageNum=0",
 		"https://www.linkedin.com/jobs/search?keywords=Software%20Developer%201&geoId=102713980&f_TPR=r604800&f_E=1,2&position=1&pageNum=0",
+		"https://www.linkedin.com/jobs/search?keywords=SDE%201%20or%20SDE-I&geoId=102713980&f_TPR=r604800&f_E=1,2&position=1&pageNum=0",
 	}
 
 	var jobs []models.Job
