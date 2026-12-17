@@ -24,6 +24,7 @@ export interface Job {
 
 export interface BucketCounts {
   all: number;
+  hiringPosts: number;
   saved: number;
   applied: number;
   wontApply: number;

@@ -13,10 +13,10 @@ import RemoveConfirmModal from '@/components/RemoveConfirmModal';
 import DeleteConfirmModal from '@/components/DeleteConfirmModal';
 import { useSavedJobs } from '@/hooks/useSavedJobs';
 import { useAppliedJobs } from '@/hooks/useAppliedJobs';
-import { Search, MapPin, Briefcase, CheckCircle2, Sparkles, Clock, Ban } from 'lucide-react';
+import { Search, MapPin, Briefcase, CheckCircle2, Sparkles, Clock, Ban, MessageSquareText } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 
-type ActiveTab = 'all' | 'saved' | 'applied' | 'not-applied';
+type ActiveTab = 'all' | 'hiring-posts' | 'saved' | 'applied' | 'not-applied';
 type ScrapeFilter = 'all' | 'new' | 'earlier';
 
 interface JobsBoardProps {
@@ -32,7 +32,7 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
   const resolvedInitialTab: ActiveTab =
     initialTab !== 'all'
       ? initialTab
-      : initialTabParam === 'saved' || initialTabParam === 'applied' || initialTabParam === 'not-applied'
+      : initialTabParam === 'hiring-posts' || initialTabParam === 'saved' || initialTabParam === 'applied' || initialTabParam === 'not-applied'
       ? initialTabParam
       : 'all';
 
@@ -44,6 +44,7 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
   const [latestScrapeAt, setLatestScrapeAt] = useState<string | null>(null);
   const [bucketCounts, setBucketCounts] = useState<BucketCounts>({
     all: 0,
+    hiringPosts: 0,
     saved: 0,
     applied: 0,
     wontApply: 0,
@@ -106,7 +107,9 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
     if (nextTab === 'all' && nextScrape !== 'all') params.set('scrape', nextScrape);
 
     const tabPrefix =
-      nextTab === 'saved'
+      nextTab === 'hiring-posts'
+        ? '/hiring-posts'
+        : nextTab === 'saved'
         ? '/saved'
         : nextTab === 'applied'
         ? '/applied'
@@ -159,6 +162,9 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
       }
       if (activeTab === 'not-applied') {
         params.notApplied = 'true';
+      }
+      if (activeTab === 'hiring-posts') {
+        params.hiringPosts = 'true';
       }
       if (activeTab === 'all' && scrapeFilter !== 'all') {
         params.scrapeStatus = scrapeFilter;
@@ -530,6 +536,8 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
             <h2 className="text-xl font-semibold text-gray-800">
               {activeTab === 'applied'
                 ? 'Applied Jobs'
+                : activeTab === 'hiring-posts'
+                ? 'LinkedIn Hiring Posts'
                 : activeTab === 'saved'
                 ? 'Your Saved Jobs'
                 : activeTab === 'not-applied'
@@ -548,6 +556,15 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
                 }`}
               >
                 All Jobs ({bucketCounts.all})
+              </button>
+              <button
+                onClick={() => updateActiveTab('hiring-posts')}
+                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors flex items-center gap-1.5 ${
+                  activeTab === 'hiring-posts' ? 'bg-violet-600 text-white' : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <MessageSquareText className="w-4 h-4" />
+                Hiring Posts ({bucketCounts.hiringPosts})
               </button>
               <button
                 onClick={() => updateActiveTab('saved')}
