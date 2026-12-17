@@ -83,7 +83,7 @@ func (p *LinkedInParser) Parse(arg string) ([]models.Job, error) {
 		}
 		seenJobIDs[jobID] = true
 
-		dedupeKey := strings.ToLower(strings.TrimSpace(title)) + "|" + strings.ToLower(strings.TrimSpace(company))
+		dedupeKey := NormalizeDedupeKey(title, company)
 		if seenTitleCompany[dedupeKey] {
 			return
 		}

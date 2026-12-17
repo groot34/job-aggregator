@@ -2,8 +2,8 @@ name: Automated Job Scraper
 
 on:
   schedule:
-    # Run every 3 hours at an off-peak minute (:23) to avoid GitHub's :00 UTC queue delays
-    - cron: "23 */3 * * *"
+    # Run every 6 hours at an off-peak minute (:23) to avoid GitHub's :00 UTC queue delays
+    - cron: "23 */6 * * *"
   workflow_dispatch: # Allow manual triggering
 
 concurrency:

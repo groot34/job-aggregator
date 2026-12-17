@@ -26,6 +26,7 @@ func main() {
 		&parsers.YCombinatorParser{},
 		&parsers.FreshersworldParser{},
 		&parsers.LinkedInParser{},
+		&parsers.LinkedInPostsParser{},
 		&parsers.IndeedParser{},
 		&parsers.WellfoundParser{},
 		// Add more parsers here
@@ -64,6 +65,7 @@ func runScrapers(siteParsers []parsers.Parser) {
 	// Collect results
 	maxAgeCutoff := time.Now().AddDate(0, 0, -15)
 	seenJobs := make(map[string]bool)
+	seenURLs := make(map[string]bool)
 	var allFilteredJobs []models.Job
 	for jobs := range results {
 		for _, j := range jobs {
@@ -72,12 +74,16 @@ func runScrapers(siteParsers []parsers.Parser) {
 				continue
 			}
 
-			// Deduplicate across parsers/reposts by normalized title + company
-			dedupeKey := strings.ToLower(strings.TrimSpace(j.Title)) + "|" + strings.ToLower(strings.TrimSpace(j.Company))
-			if seenJobs[dedupeKey] {
+			// Deduplicate across parsers/reposts by normalized title + company AND canonical URL
+			dedupeKey := parsers.NormalizeDedupeKey(j.Title, j.Company)
+			normURL := parsers.NormalizeJobURL(j.URL)
+			if seenJobs[dedupeKey] || (normURL != "" && seenURLs[normURL]) {
 				continue
 			}
 			seenJobs[dedupeKey] = true
+			if normURL != "" {
+				seenURLs[normURL] = true
+			}
 
 			// Skill & Domain Filtering
 			// Check if it's a software job

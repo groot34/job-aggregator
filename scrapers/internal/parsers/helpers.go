@@ -112,3 +112,24 @@ func ParseRelativeDate(text string) time.Time {
 
 	return now
 }
+
+// NormalizeDedupeKey builds a canonical "title|company" key with collapsed whitespace
+// and lowercasing so reposted jobs with different IDs or spacing are treated as one.
+func NormalizeDedupeKey(title, company string) string {
+	norm := func(s string) string {
+		return strings.ToLower(strings.Join(strings.Fields(s), " "))
+	}
+	return norm(title) + "|" + norm(company)
+}
+
+// NormalizeJobURL strips query params, fragments, and trailing slashes for URL deduplication.
+func NormalizeJobURL(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if idx := strings.Index(u, "#"); idx != -1 {
+		u = u[:idx]
+	}
+	if idx := strings.Index(u, "?"); idx != -1 {
+		u = u[:idx]
+	}
+	return strings.ToLower(strings.TrimRight(u, "/"))
+}
