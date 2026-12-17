@@ -215,14 +215,17 @@ export const getJobs = async (req: Request, res: Response) => {
       }
     }
 
+    const currentPage = Math.max(1, parseInt(String(page), 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, parseInt(String(limit), 10) || 20));
+
     const sortOrder: Record<string, 1 | -1> = showAppliedOnly
       ? { appliedAt: -1, postedAt: -1 }
       : { postedAt: -1 };
 
     const jobs = await Job.find(query)
       .sort(sortOrder)
-      .skip((Number(page) - 1) * Number(limit))
-      .limit(Number(limit));
+      .skip((currentPage - 1) * pageSize)
+      .limit(pageSize);
 
     const total = await Job.countDocuments(query);
    
@@ -230,8 +233,8 @@ export const getJobs = async (req: Request, res: Response) => {
     res.json({
       jobs,
       total,
-      currentPage: Number(page),
-      totalPages: Math.ceil(total / Number(limit)),
+      currentPage,
+      totalPages: Math.ceil(total / pageSize),
     });
   } catch (error) {
     res.status(500).json({ message: 'Error fetching jobs' });
