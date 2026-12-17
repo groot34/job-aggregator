@@ -7,6 +7,7 @@ type Job struct {
 	ID          string    `json:"externalId"`
 	Title       string    `json:"title"`
 	Company     string    `json:"company"`
+	CompanyLogo string    `json:"companyLogo,omitempty"`
 	Location    string    `json:"location"`
 	Description string    `json:"description"`
 	URL         string    `json:"url"`

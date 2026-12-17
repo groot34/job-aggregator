@@ -4,6 +4,7 @@ export interface IJob extends Document {
   externalId: string;
   title: string;
   company: string;
+  companyLogo?: string;
   location: string;
   description: string;
   url: string;
@@ -23,6 +24,7 @@ const JobSchema: Schema = new Schema({
   externalId: { type: String, required: true, unique: true, index: true },
   title: { type: String, required: true },
   company: { type: String, required: true },
+  companyLogo: { type: String },
   location: { type: String, required: true },
   description: { type: String },
   url: { type: String, required: true },

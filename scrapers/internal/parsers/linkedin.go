@@ -31,7 +31,8 @@ func (p *LinkedInParser) Parse(arg string) ([]models.Job, error) {
 		"https://www.linkedin.com/jobs/search?keywords=remote%20software%20engineer&location=India&geoId=102713980&f_TPR=r86400&f_WT=2&f_E=1,2&position=1&pageNum=0",
 		"https://www.linkedin.com/jobs/search?keywords=Backend%20Developer&geoId=90009642&f_TPR=r86400&f_E=1,2&position=1&pageNum=0",
 		"https://www.linkedin.com/jobs/search?keywords=Web%20Developer%20or%20Frontend%20Developer%20or%20Back%20End%20Developer%20or%20Full%20Stack%20Engineer&geoId=105214831%2C105556991%2C112376381%2C114806696%2C115884833&f_TPR=r86400&f_E=1,2&position=1&pageNum=0",
-		"https://www.linkedin.com/jobs/search?keywords=Software%20Development%20Engineer%20I&geoId=102713980&f_TPR=r86400&f_E=1,2&position=1&pageNum=0",
+		"https://www.linkedin.com/jobs/search?keywords=Software%20Development%20Engineer%20I&geoId=102713980&f_TPR=r604800&f_E=1,2&position=1&pageNum=0",
+		"https://www.linkedin.com/jobs/search?keywords=Software%20Developer%201&geoId=102713980&f_TPR=r604800&f_E=1,2&position=1&pageNum=0",
 	}
 
 	var jobs []models.Job
@@ -55,6 +56,13 @@ func (p *LinkedInParser) Parse(arg string) ([]models.Job, error) {
 	c.OnHTML("ul.jobs-search__results-list li", func(e *colly.HTMLElement) {
 		title := e.ChildText("h3.base-search-card__title")
 		company := e.ChildText("h4.base-search-card__subtitle")
+		companyLogo := strings.TrimSpace(e.ChildAttr("div.search-entity-media img", "data-delayed-url"))
+		if companyLogo == "" {
+			companyLogo = strings.TrimSpace(e.ChildAttr("div.search-entity-media img", "src"))
+		}
+		if strings.HasPrefix(companyLogo, "data:") {
+			companyLogo = ""
+		}
 		location := e.ChildText("span.job-search-card__location")
 		link := e.ChildAttr("a.base-card__full-link", "href")
 		dateStr := e.ChildAttr("time", "datetime")
@@ -104,6 +112,7 @@ func (p *LinkedInParser) Parse(arg string) ([]models.Job, error) {
 			ID:          jobID,
 			Title:       strings.TrimSpace(title),
 			Company:     strings.TrimSpace(company),
+			CompanyLogo: companyLogo,
 			Location:    strings.TrimSpace(location),
 			URL:         cleanLinkedInURL(link),
 			Source:      "LinkedIn",

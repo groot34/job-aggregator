@@ -87,6 +87,24 @@ func TestIsFresherJob(t *testing.T) {
 			description: "Build backend services.",
 			want:        false,
 		},
+		{
+			name:        "accepts sde-i backend title",
+			title:       "SDE-I (Backend)",
+			description: "Click to apply on LinkedIn.",
+			want:        true,
+		},
+		{
+			name:        "accepts software development engineer i title",
+			title:       "Software Development Engineer I",
+			description: "Click to apply on LinkedIn.",
+			want:        true,
+		},
+		{
+			name:        "accepts software dev engineer i university title",
+			title:       "Software Dev Engineer I, Amazon University Talent Acquisition",
+			description: "Click to apply on LinkedIn.",
+			want:        true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -96,5 +114,21 @@ func TestIsFresherJob(t *testing.T) {
 				t.Fatalf("IsFresherJob(%q, %q) = %v, want %v", tt.title, tt.description, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestIsSoftwareJobSDEVariants(t *testing.T) {
+	titles := []string{
+		"Golang Developer (SDE 1)",
+		"SDE-I (Backend)",
+		"Software Development Engineer I",
+		"Software Dev Engineer I, Amazon University Talent Acquisition",
+		"Software Development Engineering - Professional I",
+		"Associate Engineer",
+	}
+	for _, title := range titles {
+		if !IsSoftwareJob(title) {
+			t.Fatalf("expected IsSoftwareJob(%q) = true, got false", title)
+		}
 	}
 }

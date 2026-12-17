@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Job } from '../types/job';
 import { MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck, CheckCircle2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
@@ -24,6 +24,8 @@ const JobCard: React.FC<JobCardProps> = ({
   onApplyClick,
   onUnmarkApplied,
 }) => {
+  const [logoError, setLogoError] = useState(false);
+
   return (
     <div 
       className="bg-white border border-gray-200 rounded-xl p-6 hover:shadow-lg transition-shadow duration-300 flex flex-col justify-between h-full group relative overflow-hidden cursor-pointer"
@@ -58,12 +60,28 @@ const JobCard: React.FC<JobCardProps> = ({
                 </span>
               )}
             </div>
-            <h3 className="text-lg font-bold text-gray-900 leading-tight group-hover:text-blue-600 transition-colors">
-              {job.title}
-            </h3>
-            <div className="flex items-center text-gray-600 mt-1">
-              <Building2 className="w-4 h-4 mr-1.5" />
-              <span className="font-medium text-sm">{job.company}</span>
+            <div className="flex items-start gap-3">
+              {job.companyLogo && !logoError ? (
+                <img
+                  src={job.companyLogo}
+                  alt={`${job.company} logo`}
+                  onError={() => setLogoError(true)}
+                  className="w-11 h-11 rounded-lg object-contain bg-white border border-gray-200 p-1 flex-shrink-0"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-lg bg-gray-100 border border-gray-200 flex items-center justify-center text-gray-500 font-bold text-base flex-shrink-0">
+                  {job.company?.charAt(0)?.toUpperCase() || <Building2 className="w-5 h-5" />}
+                </div>
+              )}
+              <div className="min-w-0">
+                <h3 className="text-lg font-bold text-gray-900 leading-tight group-hover:text-blue-600 transition-colors">
+                  {job.title}
+                </h3>
+                <div className="flex items-center text-gray-600 mt-1">
+                  <Building2 className="w-4 h-4 mr-1.5 flex-shrink-0" />
+                  <span className="font-medium text-sm truncate">{job.company}</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>

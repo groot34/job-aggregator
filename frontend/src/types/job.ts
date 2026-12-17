@@ -3,6 +3,7 @@ export interface Job {
   externalId: string;
   title: string;
   company: string;
+  companyLogo?: string;
   location: string;
   description: string;
   url: string;

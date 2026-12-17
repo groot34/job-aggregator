@@ -48,6 +48,7 @@ export const createJobsBatch = async (req: Request, res: Response) => {
         active: true,
       };
       if (job.salary !== undefined && job.salary !== null) $set.salary = job.salary;
+      if (job.companyLogo) $set.companyLogo = job.companyLogo;
       if (Array.isArray(job.tags)) $set.tags = job.tags;
 
       return {

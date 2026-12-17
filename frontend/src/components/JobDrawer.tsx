@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Job } from '../types/job';
 import { X, MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck, CheckCircle2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
@@ -24,6 +24,12 @@ export default function JobDrawer({
   onToggleApplied,
   onApplyClick,
 }: JobDrawerProps) {
+  const [logoError, setLogoError] = useState(false);
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [job?._id]);
+
   // Prevent body scroll when drawer is open
   useEffect(() => {
     if (isOpen) {
@@ -77,8 +83,17 @@ export default function JobDrawer({
                   {job.source}
                 </span>
                 <h1 className="text-3xl font-bold text-gray-900 mb-3">{job.title}</h1>
-                <div className="flex items-center text-gray-700 text-lg mb-4 cursor-pointer hover:underline">
-                  <Building2 className="w-5 h-5 mr-2" />
+                <div className="flex items-center gap-3 text-gray-700 text-lg mb-4">
+                  {job.companyLogo && !logoError ? (
+                    <img
+                      src={job.companyLogo}
+                      alt={`${job.company} logo`}
+                      onError={() => setLogoError(true)}
+                      className="w-10 h-10 rounded-lg object-contain bg-white border border-gray-200 p-1 flex-shrink-0"
+                    />
+                  ) : (
+                    <Building2 className="w-5 h-5" />
+                  )}
                   <span className="font-semibold">{job.company}</span>
                 </div>
                 
