@@ -4,6 +4,8 @@ export interface IJob extends Document {
   externalId: string;
   title: string;
   company: string;
+  dedupeKey?: string;
+  urlHash?: string;
   companyLogo?: string;
   location: string;
   description: string;
@@ -28,6 +30,8 @@ const JobSchema: Schema = new Schema({
   externalId: { type: String, required: true, unique: true, index: true },
   title: { type: String, required: true },
   company: { type: String, required: true },
+  dedupeKey: { type: String, index: true },
+  urlHash: { type: String, index: true },
   companyLogo: { type: String },
   location: { type: String, required: true },
   description: { type: String },

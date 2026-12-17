@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import crypto from 'crypto';
 import Job from '../models/Job';
 
 const SENIOR_TITLE_REGEX =
@@ -6,6 +7,76 @@ const SENIOR_TITLE_REGEX =
 
 const HIGHER_EXPERIENCE_REGEX =
   /\b((?:2|3|4|5|6|7|8|9|10)\+?\s*(?:year|years)|minimum\s*(?:2|3|4|5|6|7|8|9|10)\s*(?:year|years)|at least\s*(?:2|3|4|5|6|7|8|9|10)\s*(?:year|years)|(?:2|3|4|5|6|7|8|9|10)\s*(?:year|years)\s+of experience|(?:2|3|4|5|6|7|8|9|10)\s*(?:year|years)\s+experience)\b/i;
+
+function normalizeText(value: unknown): string {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function makeDedupeKey(title: unknown, company: unknown): string {
+  return `${normalizeText(title)}|${normalizeText(company)}`;
+}
+
+function makeUrlHash(rawUrl: unknown): string {
+  const cleaned = String(rawUrl ?? '')
+    .trim()
+    .split('#')[0]
+    .split('?')[0]
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  if (!cleaned) return '';
+  return crypto.createHash('sha256').update(cleaned).digest('hex');
+}
+
+// Collapse any duplicate (title, company) OR duplicate urlHash rows in MongoDB,
+// keeping rejected/applied/saved/notApplied rows first and otherwise the most recently scraped copy.
+async function deduplicateDatabaseJobs(): Promise<number> {
+  const allDocs = await Job.find({})
+    .select('_id title company url dedupeKey urlHash rejected applied saved notApplied scrapedAt postedAt')
+    .sort({ rejected: -1, applied: -1, saved: -1, notApplied: -1, scrapedAt: -1, postedAt: -1 })
+    .lean();
+
+  const seenKeys = new Set<string>();
+  const seenUrlHashes = new Set<string>();
+  const duplicateIds: any[] = [];
+  const backfillOps: any[] = [];
+
+  for (const doc of allDocs) {
+    const key = makeDedupeKey(doc.title, doc.company);
+    const uHash = makeUrlHash(doc.url);
+    const isDuplicate = seenKeys.has(key) || (uHash !== '' && seenUrlHashes.has(uHash));
+
+    if (isDuplicate) {
+      if (!doc.applied && !doc.saved && !doc.rejected) {
+        duplicateIds.push(doc._id);
+      }
+      continue;
+    }
+
+    seenKeys.add(key);
+    if (uHash) seenUrlHashes.add(uHash);
+
+    if (doc.dedupeKey !== key || doc.urlHash !== uHash) {
+      backfillOps.push({
+        updateOne: {
+          filter: { _id: doc._id },
+          update: { $set: { dedupeKey: key, urlHash: uHash } },
+        },
+      });
+    }
+  }
+
+  if (backfillOps.length > 0) {
+    await Job.bulkWrite(backfillOps);
+  }
+  if (duplicateIds.length > 0) {
+    await Job.deleteMany({ _id: { $in: duplicateIds } });
+    console.log(`🧹 Deduplicated ${duplicateIds.length} duplicate job listings`);
+  }
+  return duplicateIds.length;
+}
 
 // POST /api/jobs/batch
 // Receive a batch of jobs from the scraper
@@ -16,40 +87,84 @@ export const createJobsBatch = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'Payload must be an array of jobs' });
     }
 
-    // Deduplicate incoming batch by normalized title + company
+    // Deduplicate incoming batch by canonical normalized title + company AND URL hash
     const seenTitleCompany = new Set<string>();
+    const seenUrlHashes = new Set<string>();
     const dedupedJobs = jobs.filter((job) => {
-      const key = `${String(job.title ?? '').trim().toLowerCase()}|${String(job.company ?? '').trim().toLowerCase()}`;
+      const key = makeDedupeKey(job.title, job.company);
+      const uHash = makeUrlHash(job.url);
       if (seenTitleCompany.has(key)) return false;
+      if (uHash && seenUrlHashes.has(uHash)) return false;
       seenTitleCompany.add(key);
+      if (uHash) seenUrlHashes.add(uHash);
       return true;
     });
 
-    // Never resurrect jobs the user permanently deleted from Not Applied
+    // Clean up any legacy duplicates & backfill dedupeKey/urlHash before matching
+    await deduplicateDatabaseJobs();
+
+    // Never resurrect jobs the user permanently deleted (by externalId, dedupeKey, OR urlHash)
     const incomingExternalIds = dedupedJobs.map((j) => j.externalId).filter(Boolean);
-    const rejectedDocs = incomingExternalIds.length > 0
-      ? await Job.find({ externalId: { $in: incomingExternalIds }, rejected: true }).select('externalId').lean()
-      : [];
-    const rejectedSet = new Set(rejectedDocs.map((d) => d.externalId));
-    const uniqueJobs = dedupedJobs.filter((j) => !rejectedSet.has(j.externalId));
+    const incomingDedupeKeys = dedupedJobs.map((j) => makeDedupeKey(j.title, j.company));
+    const incomingUrlHashes = dedupedJobs.map((j) => makeUrlHash(j.url)).filter(Boolean);
+
+    const existingMatches = await Job.find({
+      $or: [
+        ...(incomingExternalIds.length > 0 ? [{ externalId: { $in: incomingExternalIds } }] : []),
+        ...(incomingDedupeKeys.length > 0 ? [{ dedupeKey: { $in: incomingDedupeKeys } }] : []),
+        ...(incomingUrlHashes.length > 0 ? [{ urlHash: { $in: incomingUrlHashes } }] : []),
+      ],
+    })
+      .select('externalId dedupeKey urlHash rejected')
+      .lean();
+
+    const rejectedExternalIds = new Set<string>();
+    const rejectedDedupeKeys = new Set<string>();
+    const rejectedUrlHashes = new Set<string>();
+    const existingByDedupeKey = new Map<string, string>();
+    const existingByUrlHash = new Map<string, string>();
+
+    for (const doc of existingMatches) {
+      if (doc.rejected) {
+        if (doc.externalId) rejectedExternalIds.add(doc.externalId);
+        if (doc.dedupeKey) rejectedDedupeKeys.add(doc.dedupeKey);
+        if (doc.urlHash) rejectedUrlHashes.add(doc.urlHash);
+      } else if (doc.externalId) {
+        if (doc.dedupeKey) existingByDedupeKey.set(doc.dedupeKey, doc.externalId);
+        if (doc.urlHash) existingByUrlHash.set(doc.urlHash, doc.externalId);
+      }
+    }
+
+    const uniqueJobs = dedupedJobs.filter((j) => {
+      const key = makeDedupeKey(j.title, j.company);
+      const uHash = makeUrlHash(j.url);
+      return (
+        !rejectedExternalIds.has(j.externalId) &&
+        !rejectedDedupeKeys.has(key) &&
+        !(uHash && rejectedUrlHashes.has(uHash))
+      );
+    });
 
     const batchNow = new Date();
 
     const operations = uniqueJobs.map((job) => {
-      // Fields that should be written only on first insert and never overwritten
-      // by subsequent re-scrapes (otherwise postedAt / firstScrapedAt keep jumping
-      // to "Now" every run and we lose the real age & discovery batch of a listing).
+      const key = makeDedupeKey(job.title, job.company);
+      const uHash = makeUrlHash(job.url);
+      // Reuse existing document's externalId if the same (title, company) OR same URL already exists
+      const matchedExternalId =
+        existingByDedupeKey.get(key) ?? (uHash ? existingByUrlHash.get(uHash) : undefined) ?? job.externalId;
+
       const setOnInsert: Record<string, unknown> = {
-        externalId: job.externalId,
+        externalId: matchedExternalId,
         postedAt: job.postedAt ?? batchNow,
         firstScrapedAt: batchNow,
       };
 
-      // Fields that may legitimately change between scrapes (tags improve,
-      // salary/description/location are refreshed, etc.)
       const $set: Record<string, unknown> = {
-        title: job.title,
-        company: job.company,
+        title: String(job.title ?? '').replace(/\s+/g, ' ').trim(),
+        company: String(job.company ?? '').replace(/\s+/g, ' ').trim(),
+        dedupeKey: key,
+        ...(uHash ? { urlHash: uHash } : {}),
         location: job.location ?? '',
         description: job.description ?? '',
         url: job.url,
@@ -64,7 +179,7 @@ export const createJobsBatch = async (req: Request, res: Response) => {
 
       return {
         updateOne: {
-          filter: { externalId: job.externalId },
+          filter: { externalId: matchedExternalId },
           update: { $setOnInsert: setOnInsert, $set },
           upsert: true,
         },
@@ -121,33 +236,7 @@ export const createJobsBatch = async (req: Request, res: Response) => {
         console.log(`🗑️  Hard-deleted ${deletedRes.deletedCount} jobs (posted>15d OR inactive>14d)`);
       }
 
-      // ---------------------------------------------------------------------
-      // 3. Deduplicate existing DB rows with identical (title, company),
-      //    keeping applied/saved jobs first, then the most recently scraped copy.
-      // ---------------------------------------------------------------------
-      const dupGroups = await Job.aggregate([
-        { $sort: { applied: -1, saved: -1, scrapedAt: -1, postedAt: -1 } },
-        {
-          $group: {
-            _id: {
-              title: { $toLower: { $trim: { input: '$title' } } },
-              company: { $toLower: { $trim: { input: '$company' } } },
-            },
-            ids: { $push: '$_id' },
-            count: { $sum: 1 },
-          },
-        },
-        { $match: { count: { $gt: 1 } } },
-      ]);
-      const dupIdsToDelete = dupGroups.flatMap((g) => g.ids.slice(1));
-      if (dupIdsToDelete.length > 0) {
-        await Job.deleteMany({
-          _id: { $in: dupIdsToDelete },
-          applied: { $ne: true },
-          saved: { $ne: true },
-        });
-        console.log(`🧹 Deduplicated ${dupIdsToDelete.length} duplicate job listings`);
-      }
+      const dedupedCount = await deduplicateDatabaseJobs();
 
       return res.status(200).json({
         message: 'Batch processed',
@@ -155,6 +244,7 @@ export const createJobsBatch = async (req: Request, res: Response) => {
         updated: result.modifiedCount,
         markedInactive: staled,
         hardDeleted: deletedRes.deletedCount ?? 0,
+        deduplicated: dedupedCount,
       });
     }
 
@@ -168,11 +258,22 @@ export const createJobsBatch = async (req: Request, res: Response) => {
 // GET /api/jobs
 export const getJobs = async (req: Request, res: Response) => {
   try {
-    const { page = 1, limit = 20, tag, search, remote, location, saved, savedIds, applied, appliedIds, notApplied, scrapeStatus } = req.query;
+    // Ensure any legacy duplicate rows are cleaned up on page 1 requests
+    if (String(req.query.page ?? '1') === '1') {
+      const missingKeyCount = await Job.countDocuments({
+        $or: [{ dedupeKey: { $exists: false } }, { urlHash: { $exists: false } }],
+      });
+      if (missingKeyCount > 0) {
+        await deduplicateDatabaseJobs();
+      }
+    }
+
+    const { page = 1, limit = 20, tag, search, remote, location, saved, savedIds, applied, appliedIds, notApplied, hiringPosts, scrapeStatus } = req.query;
 
     const showAppliedOnly = applied === 'true';
     const showSavedOnly = saved === 'true';
     const showNotAppliedOnly = notApplied === 'true';
+    const showHiringPostsOnly = hiringPosts === 'true';
     const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
 
     let query: any;
@@ -190,6 +291,17 @@ export const getJobs = async (req: Request, res: Response) => {
       query = {
         rejected: { $ne: true },
         notApplied: true,
+      };
+    } else if (showHiringPostsOnly) {
+      query = {
+        active: true,
+        rejected: { $ne: true },
+        applied: { $ne: true },
+        notApplied: { $ne: true },
+        source: 'LinkedIn Post',
+        postedAt: { $gte: fifteenDaysAgo },
+        title: { $not: SENIOR_TITLE_REGEX },
+        description: { $not: HIGHER_EXPERIENCE_REGEX },
       };
     } else {
       query = {
@@ -314,8 +426,9 @@ export const getJobs = async (req: Request, res: Response) => {
       title: { $not: SENIOR_TITLE_REGEX },
       description: { $not: HIGHER_EXPERIENCE_REGEX },
     };
-    const [allCount, savedCount, appliedCount, wontApplyCount] = await Promise.all([
+    const [allCount, hiringPostsCount, savedCount, appliedCount, wontApplyCount] = await Promise.all([
       Job.countDocuments(allBucketQuery),
+      Job.countDocuments({ ...allBucketQuery, source: 'LinkedIn Post' }),
       Job.countDocuments({ rejected: { $ne: true }, saved: true }),
       Job.countDocuments({ rejected: { $ne: true }, applied: true }),
       Job.countDocuments({ rejected: { $ne: true }, notApplied: true }),
@@ -330,6 +443,7 @@ export const getJobs = async (req: Request, res: Response) => {
       newCount,
       counts: {
         all: allCount,
+        hiringPosts: hiringPostsCount,
         saved: savedCount,
         applied: appliedCount,
         wontApply: wontApplyCount,
@@ -466,10 +580,13 @@ export const cleanupOldJobs = async (req: Request, res: Response) => {
       postedAt: { $lt: fifteenDaysAgo },
     });
 
-    console.log(`🧹 Cleanup: Removed ${result.deletedCount} jobs older than 15 days`);
+    const deduplicated = await deduplicateDatabaseJobs();
+
+    console.log(`🧹 Cleanup: Removed ${result.deletedCount} jobs older than 15 days, deduplicated ${deduplicated}`);
     res.status(200).json({
       message: 'Cleanup complete',
       deleted: result.deletedCount,
+      deduplicated,
       cutoffDate: fifteenDaysAgo.toISOString()
     });
   } catch (error) {
