@@ -12,6 +12,7 @@ export interface Job {
   remote: boolean;
   tags: string[];
   active: boolean;
+  saved?: boolean;
   applied?: boolean;
   appliedAt?: string;
 }
