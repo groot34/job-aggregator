@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Job } from '../types/job';
-import { X, MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck, CheckCircle2 } from 'lucide-react';
+import { X, MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck, CheckCircle2, Ban, Trash2, RotateCcw } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 
 interface JobDrawerProps {
@@ -12,6 +12,9 @@ interface JobDrawerProps {
   isApplied?: boolean;
   onToggleApplied?: () => void;
   onApplyClick?: (job: Job) => void;
+  isNotApplied?: boolean;
+  onToggleNotApplied?: () => void;
+  onDeleteClick?: (job: Job) => void;
 }
 
 export default function JobDrawer({
@@ -23,6 +26,9 @@ export default function JobDrawer({
   isApplied = false,
   onToggleApplied,
   onApplyClick,
+  isNotApplied = false,
+  onToggleNotApplied,
+  onDeleteClick,
 }: JobDrawerProps) {
   const [logoError, setLogoError] = useState(false);
 
@@ -143,8 +149,30 @@ export default function JobDrawer({
                <div>
                  <p className="text-xs text-gray-500">Scraped on {new Date(job.scrapedAt).toLocaleDateString()}</p>
                </div>
-               <div className="flex items-center gap-2">
-                 {onToggleApplied && (
+               <div className="flex items-center gap-2 flex-wrap justify-end">
+                 {onDeleteClick && isNotApplied && (
+                   <button
+                     onClick={() => onDeleteClick(job)}
+                     className="px-4 py-3 text-sm font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white transition-colors flex items-center gap-1.5"
+                   >
+                     <Trash2 className="w-4 h-4" />
+                     Delete
+                   </button>
+                 )}
+                 {onToggleNotApplied && !isApplied && (
+                   <button
+                     onClick={onToggleNotApplied}
+                     className={`px-4 py-3 text-sm font-semibold rounded-lg border transition-colors flex items-center gap-1.5 ${
+                       isNotApplied
+                         ? 'bg-gray-100 text-gray-800 border-gray-300 hover:bg-gray-200'
+                         : 'bg-white text-gray-700 border-gray-300 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200'
+                     }`}
+                   >
+                     {isNotApplied ? <RotateCcw className="w-4 h-4" /> : <Ban className="w-4 h-4" />}
+                     {isNotApplied ? 'Restore' : "Won't Apply"}
+                   </button>
+                 )}
+                 {onToggleApplied && !isNotApplied && (
                    <button
                      onClick={onToggleApplied}
                      className={`px-4 py-3 text-sm font-semibold rounded-lg border transition-colors flex items-center gap-1.5 ${

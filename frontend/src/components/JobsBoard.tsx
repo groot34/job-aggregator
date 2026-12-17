@@ -4,17 +4,20 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import api from '@/lib/api';
-import { Job, JobResponse } from '@/types/job';
+import { Job, JobResponse, BucketCounts } from '@/types/job';
 import JobCard from '@/components/JobCard';
 import JobCardSkeleton from '@/components/JobCardSkeleton';
 import JobDrawer from '@/components/JobDrawer';
 import ApplyConfirmModal from '@/components/ApplyConfirmModal';
 import RemoveConfirmModal from '@/components/RemoveConfirmModal';
+import DeleteConfirmModal from '@/components/DeleteConfirmModal';
 import { useSavedJobs } from '@/hooks/useSavedJobs';
 import { useAppliedJobs } from '@/hooks/useAppliedJobs';
-import { Search, MapPin, Briefcase, CheckCircle2 } from 'lucide-react';
+import { Search, MapPin, Briefcase, CheckCircle2, Sparkles, Clock, Ban } from 'lucide-react';
+import { formatDistanceToNow } from 'date-fns';
 
-type ActiveTab = 'all' | 'saved' | 'applied';
+type ActiveTab = 'all' | 'saved' | 'applied' | 'not-applied';
+type ScrapeFilter = 'all' | 'new' | 'earlier';
 
 interface JobsBoardProps {
   initialPage?: number;
@@ -29,7 +32,7 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
   const resolvedInitialTab: ActiveTab =
     initialTab !== 'all'
       ? initialTab
-      : initialTabParam === 'saved' || initialTabParam === 'applied'
+      : initialTabParam === 'saved' || initialTabParam === 'applied' || initialTabParam === 'not-applied'
       ? initialTabParam
       : 'all';
 
@@ -37,6 +40,14 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
   const [loading, setLoading] = useState(true);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(0);
+  const [newCount, setNewCount] = useState(0);
+  const [latestScrapeAt, setLatestScrapeAt] = useState<string | null>(null);
+  const [bucketCounts, setBucketCounts] = useState<BucketCounts>({
+    all: 0,
+    saved: 0,
+    applied: 0,
+    wontApply: 0,
+  });
 
   const page = Math.max(1, initialPage);
 
@@ -45,10 +56,15 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
   const [location, setLocation] = useState(() => searchParams.get('location') ?? '');
   const [remoteOnly, setRemoteOnly] = useState(() => searchParams.get('remote') === 'true');
   const [activeTab, setActiveTab] = useState<ActiveTab>(resolvedInitialTab);
+  const initialScrapeParam = searchParams.get('scrape');
+  const [scrapeFilter, setScrapeFilter] = useState<ScrapeFilter>(
+    initialScrapeParam === 'new' || initialScrapeParam === 'earlier' ? initialScrapeParam : 'all'
+  );
 
-  // Drawer & Removal warning modal
+  // Drawer, Removal warning modal & Permanent Delete modal
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
   const [pendingRemove, setPendingRemove] = useState<{ job: Job; listType: 'saved' | 'applied' } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<Job | null>(null);
 
   const { savedJobIds, toggleSave, isSaved, isLoaded: savedLoaded } = useSavedJobs();
   const {
@@ -74,19 +90,29 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
       location: string;
       remoteOnly: boolean;
       activeTab: ActiveTab;
+      scrapeFilter: ScrapeFilter;
     }>
   ) => {
     const nextSearch = overrides?.search ?? search;
     const nextLocation = overrides?.location ?? location;
     const nextRemote = overrides?.remoteOnly ?? remoteOnly;
     const nextTab = overrides?.activeTab ?? activeTab;
+    const nextScrape = overrides?.scrapeFilter ?? scrapeFilter;
 
     const params = new URLSearchParams();
     if (nextSearch.trim()) params.set('search', nextSearch.trim());
     if (nextLocation.trim()) params.set('location', nextLocation.trim());
     if (nextRemote) params.set('remote', 'true');
+    if (nextTab === 'all' && nextScrape !== 'all') params.set('scrape', nextScrape);
 
-    const tabPrefix = nextTab === 'saved' ? '/saved' : nextTab === 'applied' ? '/applied' : '';
+    const tabPrefix =
+      nextTab === 'saved'
+        ? '/saved'
+        : nextTab === 'applied'
+        ? '/applied'
+        : nextTab === 'not-applied'
+        ? '/wont-apply'
+        : '';
     const basePath =
       targetPage <= 1 ? tabPrefix || '/' : `${tabPrefix}/page/${targetPage}`;
     const qs = params.toString();
@@ -99,6 +125,7 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
       location: string;
       remoteOnly: boolean;
       activeTab: ActiveTab;
+      scrapeFilter: ScrapeFilter;
     }>
   ) => {
     const href = buildPageHref(1, overrides);
@@ -130,6 +157,12 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
           params.appliedIds = appliedJobIds.join(',');
         }
       }
+      if (activeTab === 'not-applied') {
+        params.notApplied = 'true';
+      }
+      if (activeTab === 'all' && scrapeFilter !== 'all') {
+        params.scrapeStatus = scrapeFilter;
+      }
 
       const res = await api.get<JobResponse>('/jobs', { params });
       const fetchedTotalPages = res.data.totalPages;
@@ -147,6 +180,11 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
       setJobs(res.data.jobs);
       setTotal(res.data.total);
       setTotalPages(fetchedTotalPages);
+      setNewCount(res.data.newCount ?? 0);
+      setLatestScrapeAt(res.data.latestScrapeAt ?? null);
+      if (res.data.counts) {
+        setBucketCounts(res.data.counts);
+      }
     } catch (err) {
       console.error(err);
     } finally {
@@ -157,7 +195,7 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
   useEffect(() => {
     if (!isLoaded) return;
     fetchJobs();
-  }, [page, search, remoteOnly, location, activeTab, isLoaded]);
+  }, [page, search, remoteOnly, location, activeTab, scrapeFilter, isLoaded]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,6 +205,10 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
   const executeToggleSave = async (id: string) => {
     const nextSaved = !isSaved(id);
     toggleSave(id);
+    setBucketCounts((prev) => ({
+      ...prev,
+      saved: Math.max(0, prev.saved + (nextSaved ? 1 : -1)),
+    }));
     if (!nextSaved && activeTab === 'saved') {
       setJobs((prev) => prev.filter((j) => j._id !== id));
       setTotal((prev) => Math.max(0, prev - 1));
@@ -191,6 +233,11 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
 
   const handleMarkApplied = async (id: string) => {
     markApplied(id);
+    setBucketCounts((prev) => ({
+      ...prev,
+      applied: prev.applied + 1,
+      all: Math.max(0, prev.all - 1),
+    }));
     if (activeTab === 'all') {
       setJobs((prev) => prev.filter((j) => j._id !== id));
       setTotal((prev) => Math.max(0, prev - 1));
@@ -204,6 +251,11 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
 
   const executeUnmarkApplied = async (id: string) => {
     unmarkApplied(id);
+    setBucketCounts((prev) => ({
+      ...prev,
+      applied: Math.max(0, prev.applied - 1),
+      all: prev.all + 1,
+    }));
     if (activeTab === 'applied') {
       setJobs((prev) => prev.filter((j) => j._id !== id));
       setTotal((prev) => Math.max(0, prev - 1));
@@ -243,6 +295,78 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
     await handleMarkApplied(id);
   };
 
+  const handleMoveToNotApplied = async (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const targetJob = jobs.find((j) => j._id === id) || (selectedJob?._id === id ? selectedJob : null);
+    const wasSaved = Boolean(targetJob?.saved || isSaved(id));
+    setBucketCounts((prev) => ({
+      ...prev,
+      wontApply: prev.wontApply + 1,
+      all: activeTab === 'all' ? Math.max(0, prev.all - 1) : prev.all,
+      saved: wasSaved ? Math.max(0, prev.saved - 1) : prev.saved,
+    }));
+    if (activeTab !== 'not-applied') {
+      setJobs((prev) => prev.filter((j) => j._id !== id));
+      setTotal((prev) => Math.max(0, prev - 1));
+    }
+    if (selectedJob?._id === id) {
+      setSelectedJob(null);
+    }
+    try {
+      await api.patch(`/jobs/${id}/not-applied`, { notApplied: true });
+    } catch (err) {
+      console.error("Failed to move job to Won't Apply", err);
+    }
+  };
+
+  const handleRestoreFromNotApplied = async (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setBucketCounts((prev) => ({
+      ...prev,
+      wontApply: Math.max(0, prev.wontApply - 1),
+      all: prev.all + 1,
+    }));
+    if (activeTab === 'not-applied') {
+      setJobs((prev) => prev.filter((j) => j._id !== id));
+      setTotal((prev) => Math.max(0, prev - 1));
+    }
+    if (selectedJob?._id === id) {
+      setSelectedJob(null);
+    }
+    try {
+      await api.patch(`/jobs/${id}/not-applied`, { notApplied: false });
+    } catch (err) {
+      console.error("Failed to restore job from Won't Apply", err);
+    }
+  };
+
+  const handleRequestDelete = (job: Job, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    // Only allow deleting from the Won't Apply folder
+    if (activeTab !== 'not-applied') return;
+    setPendingDelete(job);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    const id = pendingDelete._id;
+    setPendingDelete(null);
+    setBucketCounts((prev) => ({
+      ...prev,
+      wontApply: Math.max(0, prev.wontApply - 1),
+    }));
+    setJobs((prev) => prev.filter((j) => j._id !== id));
+    setTotal((prev) => Math.max(0, prev - 1));
+    if (selectedJob?._id === id) {
+      setSelectedJob(null);
+    }
+    try {
+      await api.delete(`/jobs/${id}`);
+    } catch (err) {
+      console.error('Failed to permanently delete job', err);
+    }
+  };
+
   const updateSearch = (val: string) => {
     setSearch(val);
     resetToFirstPage({ search: val });
@@ -262,6 +386,14 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
     setActiveTab(tab);
     resetToFirstPage({ activeTab: tab });
   };
+
+  const updateScrapeFilter = (next: ScrapeFilter) => {
+    setScrapeFilter(next);
+    resetToFirstPage({ scrapeFilter: next });
+  };
+
+  const newScrapeJobs = activeTab === 'all' ? jobs.filter((j) => j.isNewScrape) : [];
+  const earlierScrapeJobs = activeTab === 'all' ? jobs.filter((j) => !j.isNewScrape) : jobs;
 
   return (
     <main className="min-h-screen bg-gray-50 flex flex-col">
@@ -362,6 +494,18 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
                   <span className="ml-2 text-sm font-medium text-gray-700 group-hover:text-gray-900">Show Applied Jobs</span>
                 </label>
               </div>
+
+              <div className="pt-4 border-t border-gray-100">
+                <label className="flex items-center cursor-pointer group">
+                  <input
+                    type="checkbox"
+                    className="w-4 h-4 text-amber-600 border-gray-300 rounded focus:ring-amber-500 group-hover:border-amber-500"
+                    checked={activeTab === 'not-applied'}
+                    onChange={(e) => updateActiveTab(e.target.checked ? 'not-applied' : 'all')}
+                  />
+                  <span className="ml-2 text-sm font-medium text-gray-700 group-hover:text-gray-900">Show Won&apos;t Apply</span>
+                </label>
+              </div>
             </div>
 
             <button
@@ -369,6 +513,7 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
                 setSearch('');
                 setLocation('');
                 setRemoteOnly(false);
+                setScrapeFilter('all');
                 setActiveTab('all');
                 router.push('/');
               }}
@@ -387,20 +532,22 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
                 ? 'Applied Jobs'
                 : activeTab === 'saved'
                 ? 'Your Saved Jobs'
+                : activeTab === 'not-applied'
+                ? "Won't Apply"
                 : 'Fresh Opportunities'}
               <span className="ml-3 text-sm font-medium text-gray-500 bg-gray-200/60 px-2.5 py-0.5 rounded-full">
                 {total} {total === 1 ? 'job' : 'jobs'}
               </span>
             </h2>
 
-            <div className="inline-flex bg-white border border-gray-200 rounded-lg p-1 shadow-sm self-start">
+            <div className="inline-flex flex-wrap bg-white border border-gray-200 rounded-lg p-1 shadow-sm self-start">
               <button
                 onClick={() => updateActiveTab('all')}
                 className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
                   activeTab === 'all' ? 'bg-blue-600 text-white' : 'text-gray-600 hover:text-gray-900'
                 }`}
               >
-                All Jobs
+                All Jobs ({bucketCounts.all})
               </button>
               <button
                 onClick={() => updateActiveTab('saved')}
@@ -408,7 +555,7 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
                   activeTab === 'saved' ? 'bg-blue-600 text-white' : 'text-gray-600 hover:text-gray-900'
                 }`}
               >
-                Saved ({savedJobIds.length})
+                Saved ({bucketCounts.saved})
               </button>
               <button
                 onClick={() => updateActiveTab('applied')}
@@ -417,10 +564,63 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
                 }`}
               >
                 <CheckCircle2 className="w-4 h-4" />
-                Applied{appliedJobIds.length > 0 ? ` (${appliedJobIds.length})` : ''}
+                Applied ({bucketCounts.applied})
+              </button>
+              <button
+                onClick={() => updateActiveTab('not-applied')}
+                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors flex items-center gap-1.5 ${
+                  activeTab === 'not-applied' ? 'bg-amber-600 text-white' : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <Ban className="w-4 h-4" />
+                Won&apos;t Apply ({bucketCounts.wontApply})
               </button>
             </div>
           </div>
+
+          {activeTab === 'all' && (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white border border-gray-200 rounded-xl px-4 py-3 shadow-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => updateScrapeFilter('all')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                    scrapeFilter === 'all'
+                      ? 'bg-gray-900 text-white'
+                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                  }`}
+                >
+                  All Scraped
+                </button>
+                <button
+                  onClick={() => updateScrapeFilter('new')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 ${
+                    scrapeFilter === 'new'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  New This Scrape ({newCount})
+                </button>
+                <button
+                  onClick={() => updateScrapeFilter('earlier')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                    scrapeFilter === 'earlier'
+                      ? 'bg-gray-900 text-white'
+                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                  }`}
+                >
+                  Already Scraped
+                </button>
+              </div>
+              {latestScrapeAt && !isNaN(new Date(latestScrapeAt).getTime()) && (
+                <div className="flex items-center gap-1.5 text-xs text-gray-500">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Last scrape {formatDistanceToNow(new Date(latestScrapeAt), { addSuffix: true })}</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {loading ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -432,6 +632,67 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
             <div className="text-center py-20 bg-white border border-gray-200 rounded-xl">
               <h3 className="text-lg font-medium text-gray-900 mt-2">No jobs found</h3>
               <p className="mt-1 text-gray-500">Try adjusting your search or filters to find what you're looking for.</p>
+            </div>
+          ) : activeTab === 'all' && newScrapeJobs.length > 0 ? (
+            <div className="space-y-8">
+              <section>
+                <div className="flex items-center justify-between mb-3 px-1">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Newly Scraped (Latest Run)
+                    </span>
+                    <span className="text-xs text-gray-500 font-medium">
+                      {newScrapeJobs.length} on this page · {newCount} total new
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {newScrapeJobs.map((job) => (
+                    <JobCard
+                      key={job._id}
+                      job={job}
+                      onClick={setSelectedJob}
+                      isSaved={Boolean(job.saved || isSaved(job._id))}
+                      onToggleSave={handleToggleSave}
+                      isApplied={Boolean(job.applied || isApplied(job._id))}
+                      appliedAt={job.appliedAt || getAppliedAt(job._id)}
+                      onApplyClick={startApplyPrompt}
+                      onUnmarkApplied={handleUnmarkApplied}
+                      isNotApplied={Boolean(job.notApplied)}
+                      onMoveToNotApplied={handleMoveToNotApplied}
+                    />
+                  ))}
+                </div>
+              </section>
+
+              {earlierScrapeJobs.length > 0 && (
+                <section>
+                  <div className="flex items-center gap-3 mb-3 px-1">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-gray-500">
+                      Already Scraped (Earlier Runs)
+                    </span>
+                    <div className="flex-1 h-px bg-gray-200" />
+                  </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {earlierScrapeJobs.map((job) => (
+                      <JobCard
+                        key={job._id}
+                        job={job}
+                        onClick={setSelectedJob}
+                        isSaved={Boolean(job.saved || isSaved(job._id))}
+                        onToggleSave={handleToggleSave}
+                        isApplied={Boolean(job.applied || isApplied(job._id))}
+                        appliedAt={job.appliedAt || getAppliedAt(job._id)}
+                        onApplyClick={startApplyPrompt}
+                        onUnmarkApplied={handleUnmarkApplied}
+                        isNotApplied={Boolean(job.notApplied)}
+                        onMoveToNotApplied={handleMoveToNotApplied}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -446,6 +707,10 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
                   appliedAt={job.appliedAt || getAppliedAt(job._id)}
                   onApplyClick={startApplyPrompt}
                   onUnmarkApplied={handleUnmarkApplied}
+                  isNotApplied={activeTab === 'not-applied' || Boolean(job.notApplied)}
+                  onMoveToNotApplied={activeTab !== 'not-applied' ? handleMoveToNotApplied : undefined}
+                  onRestoreFromNotApplied={activeTab === 'not-applied' ? handleRestoreFromNotApplied : undefined}
+                  onDeleteClick={activeTab === 'not-applied' ? handleRequestDelete : undefined}
                 />
               ))}
             </div>
@@ -549,6 +814,16 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
           }
         }}
         onApplyClick={startApplyPrompt}
+        isNotApplied={selectedJob ? activeTab === 'not-applied' || Boolean(selectedJob.notApplied) : false}
+        onToggleNotApplied={() => {
+          if (!selectedJob) return;
+          if (activeTab === 'not-applied' || selectedJob.notApplied) {
+            handleRestoreFromNotApplied(selectedJob._id);
+          } else {
+            handleMoveToNotApplied(selectedJob._id);
+          }
+        }}
+        onDeleteClick={activeTab === 'not-applied' ? (job) => handleRequestDelete(job) : undefined}
       />
 
       <ApplyConfirmModal
@@ -564,6 +839,13 @@ export default function JobsBoard({ initialPage = 1, initialTab = 'all' }: JobsB
         isOpen={pendingRemove !== null}
         onConfirm={handleConfirmRemove}
         onCancel={() => setPendingRemove(null)}
+      />
+
+      <DeleteConfirmModal
+        job={pendingDelete}
+        isOpen={pendingDelete !== null}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setPendingDelete(null)}
       />
 
       {/* Floating Contribute Button */}

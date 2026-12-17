@@ -10,12 +10,23 @@ export interface Job {
   source: string;
   postedAt: string;
   scrapedAt: string;
+  firstScrapedAt?: string;
+  isNewScrape?: boolean;
   remote: boolean;
   tags: string[];
   active: boolean;
   saved?: boolean;
   applied?: boolean;
   appliedAt?: string;
+  notApplied?: boolean;
+  notAppliedAt?: string;
+}
+
+export interface BucketCounts {
+  all: number;
+  saved: number;
+  applied: number;
+  wontApply: number;
 }
 
 export interface JobResponse {
@@ -23,4 +34,7 @@ export interface JobResponse {
   total: number;
   currentPage: number;
   totalPages: number;
+  latestScrapeAt?: string | null;
+  newCount?: number;
+  counts?: BucketCounts;
 }

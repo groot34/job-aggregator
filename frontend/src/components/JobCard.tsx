@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Job } from '../types/job';
-import { MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck, CheckCircle2 } from 'lucide-react';
+import { MapPin, Calendar, ExternalLink, Building2, Bookmark, BookmarkCheck, CheckCircle2, Sparkles, Ban, RotateCcw, Trash2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 
 interface JobCardProps {
@@ -12,6 +12,10 @@ interface JobCardProps {
   appliedAt?: string;
   onApplyClick?: (job: Job) => void;
   onUnmarkApplied?: (id: string, e: React.MouseEvent) => void;
+  isNotApplied?: boolean;
+  onMoveToNotApplied?: (id: string, e: React.MouseEvent) => void;
+  onRestoreFromNotApplied?: (id: string, e: React.MouseEvent) => void;
+  onDeleteClick?: (job: Job, e: React.MouseEvent) => void;
 }
 
 const JobCard: React.FC<JobCardProps> = ({
@@ -23,25 +27,48 @@ const JobCard: React.FC<JobCardProps> = ({
   appliedAt,
   onApplyClick,
   onUnmarkApplied,
+  isNotApplied = false,
+  onMoveToNotApplied,
+  onRestoreFromNotApplied,
+  onDeleteClick,
 }) => {
   const [logoError, setLogoError] = useState(false);
 
   return (
     <div 
-      className="bg-white border border-gray-200 rounded-xl p-6 hover:shadow-lg transition-shadow duration-300 flex flex-col justify-between h-full group relative overflow-hidden cursor-pointer"
+      className={`bg-white rounded-xl p-6 hover:shadow-lg transition-shadow duration-300 flex flex-col justify-between h-full group relative overflow-hidden cursor-pointer ${
+        job.isNewScrape
+          ? 'border border-indigo-300 ring-1 ring-indigo-100'
+          : 'border border-gray-200'
+      }`}
       onClick={() => onClick(job)}
     >
       {/* Decorative gradient blob */}
-      <div className="absolute top-0 right-0 w-24 h-24 bg-blue-50 rounded-bl-full -mr-4 -mt-4 transition-transform group-hover:scale-110" />
+      <div
+        className={`absolute top-0 right-0 w-24 h-24 rounded-bl-full -mr-4 -mt-4 transition-transform group-hover:scale-110 ${
+          job.isNewScrape ? 'bg-indigo-50' : 'bg-blue-50'
+        }`}
+      />
 
-      {/* Save Button */}
-      <button
-        onClick={(e) => onToggleSave(job._id, e)}
-        className="absolute top-4 right-4 z-10 p-2 rounded-full hover:bg-gray-100 transition-colors bg-white/50 backdrop-blur-sm"
-        title={isSaved ? "Remove from saved" : "Save job"}
-      >
-        {isSaved ? <BookmarkCheck className="w-5 h-5 text-blue-600" /> : <Bookmark className="w-5 h-5 text-gray-400 hover:text-blue-600" />}
-      </button>
+      {/* Top-right actions */}
+      <div className="absolute top-4 right-4 z-10 flex items-center gap-1">
+        {!isApplied && !isNotApplied && onMoveToNotApplied && (
+          <button
+            onClick={(e) => onMoveToNotApplied(job._id, e)}
+            className="p-2 rounded-full hover:bg-amber-50 text-gray-400 hover:text-amber-600 transition-colors bg-white/50 backdrop-blur-sm"
+            title="Move to Won't Apply"
+          >
+            <Ban className="w-4 h-4" />
+          </button>
+        )}
+        <button
+          onClick={(e) => onToggleSave(job._id, e)}
+          className="p-2 rounded-full hover:bg-gray-100 transition-colors bg-white/50 backdrop-blur-sm"
+          title={isSaved ? "Remove from saved" : "Save job"}
+        >
+          {isSaved ? <BookmarkCheck className="w-5 h-5 text-blue-600" /> : <Bookmark className="w-5 h-5 text-gray-400 hover:text-blue-600" />}
+        </button>
+      </div>
 
       <div>
         <div className="flex justify-between items-start mb-4 pr-10">
@@ -50,6 +77,12 @@ const JobCard: React.FC<JobCardProps> = ({
               <span className="inline-block px-2 py-1 text-xs font-medium text-blue-600 bg-blue-50 rounded-full">
                 {job.source}
               </span>
+              {job.isNewScrape && !isApplied && (
+                <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-full">
+                  <Sparkles className="w-3 h-3" />
+                  New Scrape
+                </span>
+              )}
               {isApplied && (
                 <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full">
                   <CheckCircle2 className="w-3.5 h-3.5" />
@@ -118,7 +151,30 @@ const JobCard: React.FC<JobCardProps> = ({
         </div>
       </div>
 
-      {isApplied ? (
+      {isNotApplied ? (
+        <div className="flex items-center gap-2">
+          {onRestoreFromNotApplied && (
+            <button
+              onClick={(e) => onRestoreFromNotApplied(job._id, e)}
+              className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-800 text-center font-semibold py-2.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 text-sm"
+              title="Move back to All Jobs"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Restore
+            </button>
+          )}
+          {onDeleteClick && (
+            <button
+              onClick={(e) => onDeleteClick(job, e)}
+              className="px-4 py-2.5 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors flex items-center justify-center gap-1.5"
+              title="Delete permanently"
+            >
+              <Trash2 className="w-4 h-4" />
+              Delete
+            </button>
+          )}
+        </div>
+      ) : isApplied ? (
         <div className="flex items-center gap-2">
           <a
             href={job.url}
