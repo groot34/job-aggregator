@@ -18,20 +18,31 @@ export const createJobsBatch = async (req: Request, res: Response) => {
 
     // Deduplicate incoming batch by normalized title + company
     const seenTitleCompany = new Set<string>();
-    const uniqueJobs = jobs.filter((job) => {
+    const dedupedJobs = jobs.filter((job) => {
       const key = `${String(job.title ?? '').trim().toLowerCase()}|${String(job.company ?? '').trim().toLowerCase()}`;
       if (seenTitleCompany.has(key)) return false;
       seenTitleCompany.add(key);
       return true;
     });
 
+    // Never resurrect jobs the user permanently deleted from Not Applied
+    const incomingExternalIds = dedupedJobs.map((j) => j.externalId).filter(Boolean);
+    const rejectedDocs = incomingExternalIds.length > 0
+      ? await Job.find({ externalId: { $in: incomingExternalIds }, rejected: true }).select('externalId').lean()
+      : [];
+    const rejectedSet = new Set(rejectedDocs.map((d) => d.externalId));
+    const uniqueJobs = dedupedJobs.filter((j) => !rejectedSet.has(j.externalId));
+
+    const batchNow = new Date();
+
     const operations = uniqueJobs.map((job) => {
       // Fields that should be written only on first insert and never overwritten
-      // by subsequent re-scrapes (otherwise postedAt keeps jumping to "Now"
-      // every run and we lose the real age of a listing).
+      // by subsequent re-scrapes (otherwise postedAt / firstScrapedAt keep jumping
+      // to "Now" every run and we lose the real age & discovery batch of a listing).
       const setOnInsert: Record<string, unknown> = {
         externalId: job.externalId,
-        postedAt: job.postedAt ?? new Date(),
+        postedAt: job.postedAt ?? batchNow,
+        firstScrapedAt: batchNow,
       };
 
       // Fields that may legitimately change between scrapes (tags improve,
@@ -43,7 +54,7 @@ export const createJobsBatch = async (req: Request, res: Response) => {
         description: job.description ?? '',
         url: job.url,
         source: job.source,
-        scrapedAt: job.scrapedAt ?? new Date(),
+        scrapedAt: batchNow,
         remote: job.remote ?? false,
         active: true,
       };
@@ -60,7 +71,7 @@ export const createJobsBatch = async (req: Request, res: Response) => {
       };
     });
 
-    const now = new Date();
+    const now = batchNow;
     const sourcesInBatch = [...new Set(jobs.map((j) => j.source).filter(Boolean) as string[])];
     const externalIdsInBatch = [...new Set(jobs.map((j) => j.externalId).filter(Boolean) as string[])];
 
@@ -70,10 +81,10 @@ export const createJobsBatch = async (req: Request, res: Response) => {
 
       // ---------------------------------------------------------------------
       // 1. Mark-stale: any job from the scraped sources that was NOT re-seen
-      //    in this batch AND has not been scraped in the last ~24h (2 cron
-      //    cycles at 12h intervals) is very likely "no longer on the site".
+      //    in this batch AND has not been scraped in the last ~12h (6 cron
+      //    cycles at 2h intervals) is very likely "no longer on the site".
       // ---------------------------------------------------------------------
-      const recentlyScrapedCutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+      const recentlyScrapedCutoff = new Date(now.getTime() - 12 * 60 * 60 * 1000);
       let staled = 0;
       if (sourcesInBatch.length > 0) {
         const staleRes = await Job.updateMany(
@@ -157,27 +168,35 @@ export const createJobsBatch = async (req: Request, res: Response) => {
 // GET /api/jobs
 export const getJobs = async (req: Request, res: Response) => {
   try {
-    const { page = 1, limit = 20, tag, search, remote, location, saved, savedIds, applied, appliedIds } = req.query;
+    const { page = 1, limit = 20, tag, search, remote, location, saved, savedIds, applied, appliedIds, notApplied, scrapeStatus } = req.query;
 
     const showAppliedOnly = applied === 'true';
     const showSavedOnly = saved === 'true';
+    const showNotAppliedOnly = notApplied === 'true';
     const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
 
     let query: any;
     if (showAppliedOnly) {
       const ids = typeof appliedIds === 'string' ? appliedIds.split(',').filter(Boolean) : [];
       query = ids.length > 0
-        ? { $or: [{ applied: true }, { _id: { $in: ids } }] }
-        : { applied: true };
+        ? { rejected: { $ne: true }, $or: [{ applied: true }, { _id: { $in: ids } }] }
+        : { rejected: { $ne: true }, applied: true };
     } else if (showSavedOnly) {
       const ids = typeof savedIds === 'string' ? savedIds.split(',').filter(Boolean) : [];
       query = ids.length > 0
-        ? { $or: [{ saved: true }, { _id: { $in: ids } }] }
-        : { saved: true };
+        ? { rejected: { $ne: true }, $or: [{ saved: true }, { _id: { $in: ids } }] }
+        : { rejected: { $ne: true }, saved: true };
+    } else if (showNotAppliedOnly) {
+      query = {
+        rejected: { $ne: true },
+        notApplied: true,
+      };
     } else {
       query = {
         active: true,
+        rejected: { $ne: true },
         applied: { $ne: true },
+        notApplied: { $ne: true },
         postedAt: { $gte: fifteenDaysAgo },
         title: { $not: SENIOR_TITLE_REGEX },
         description: { $not: HIGHER_EXPERIENCE_REGEX },
@@ -215,26 +234,106 @@ export const getJobs = async (req: Request, res: Response) => {
       }
     }
 
+    // Determine the latest scrape batch timestamp so we can segregate
+    // newly discovered jobs in the latest run from previously scraped ones.
+    let latestScrapeAt: Date | null = null;
+    let latestScrapeCutoff: Date | null = null;
+    let newCount = 0;
+
+    if (!showAppliedOnly && !showSavedOnly && !showNotAppliedOnly) {
+      const latestDoc = await Job.findOne({ active: true })
+        .sort({ scrapedAt: -1 })
+        .select('scrapedAt')
+        .lean();
+
+      if (latestDoc?.scrapedAt) {
+        latestScrapeAt = new Date(latestDoc.scrapedAt);
+        latestScrapeCutoff = new Date(latestScrapeAt.getTime() - 5 * 60 * 1000);
+        newCount = await Job.countDocuments({
+          ...query,
+          firstScrapedAt: { $gte: latestScrapeCutoff },
+        });
+      }
+
+      if (scrapeStatus === 'new' && latestScrapeCutoff) {
+        query.firstScrapedAt = { $gte: latestScrapeCutoff };
+      } else if (scrapeStatus === 'earlier' && latestScrapeCutoff) {
+        const earlierCond = {
+          $or: [
+            { firstScrapedAt: { $lt: latestScrapeCutoff } },
+            { firstScrapedAt: { $exists: false } },
+          ],
+        };
+        if (query.$and) {
+          query.$and.push(earlierCond);
+        } else {
+          query.$and = [earlierCond];
+        }
+      }
+    }
+
     const currentPage = Math.max(1, parseInt(String(page), 10) || 1);
     const pageSize = Math.min(100, Math.max(1, parseInt(String(limit), 10) || 20));
 
-    const sortOrder: Record<string, 1 | -1> = showAppliedOnly
-      ? { appliedAt: -1, postedAt: -1 }
-      : { postedAt: -1 };
-
-    const jobs = await Job.find(query)
-      .sort(sortOrder)
-      .skip((currentPage - 1) * pageSize)
-      .limit(pageSize);
+    let jobs: any[];
+    if (!showAppliedOnly && !showSavedOnly && !showNotAppliedOnly && latestScrapeCutoff) {
+      jobs = await Job.aggregate([
+        { $match: query },
+        {
+          $addFields: {
+            isNewScrape: {
+              $gte: [{ $ifNull: ['$firstScrapedAt', new Date(0)] }, latestScrapeCutoff],
+            },
+          },
+        },
+        { $sort: { isNewScrape: -1, postedAt: -1 } },
+        { $skip: (currentPage - 1) * pageSize },
+        { $limit: pageSize },
+      ]);
+    } else {
+      const sortOrder: Record<string, 1 | -1> = showAppliedOnly
+        ? { appliedAt: -1, postedAt: -1 }
+        : showNotAppliedOnly
+        ? { notAppliedAt: -1, postedAt: -1 }
+        : { postedAt: -1 };
+      jobs = await Job.find(query)
+        .sort(sortOrder)
+        .skip((currentPage - 1) * pageSize)
+        .limit(pageSize);
+    }
 
     const total = await Job.countDocuments(query);
-   
-    
+
+    // Compute accurate per-bucket counts from MongoDB so UI tabs always show true numbers
+    const allBucketQuery = {
+      active: true,
+      rejected: { $ne: true },
+      applied: { $ne: true },
+      notApplied: { $ne: true },
+      postedAt: { $gte: fifteenDaysAgo },
+      title: { $not: SENIOR_TITLE_REGEX },
+      description: { $not: HIGHER_EXPERIENCE_REGEX },
+    };
+    const [allCount, savedCount, appliedCount, wontApplyCount] = await Promise.all([
+      Job.countDocuments(allBucketQuery),
+      Job.countDocuments({ rejected: { $ne: true }, saved: true }),
+      Job.countDocuments({ rejected: { $ne: true }, applied: true }),
+      Job.countDocuments({ rejected: { $ne: true }, notApplied: true }),
+    ]);
+
     res.json({
       jobs,
       total,
       currentPage,
       totalPages: Math.ceil(total / pageSize),
+      latestScrapeAt,
+      newCount,
+      counts: {
+        all: allCount,
+        saved: savedCount,
+        applied: appliedCount,
+        wontApply: wontApplyCount,
+      },
     });
   } catch (error) {
     res.status(500).json({ message: 'Error fetching jobs' });
@@ -291,6 +390,66 @@ export const setJobApplied = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Error in setJobApplied:', error);
     res.status(500).json({ message: 'Error updating applied status' });
+  }
+};
+
+// PATCH /api/jobs/:id/not-applied
+// Move a job to or from the "Not Applied" folder
+export const setJobNotApplied = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const notApplied = req.body?.notApplied !== false;
+
+    const job = await Job.findByIdAndUpdate(
+      id,
+      {
+        $set: {
+          notApplied,
+          notAppliedAt: notApplied ? new Date() : null,
+          ...(notApplied ? { saved: false, applied: false, appliedAt: null } : {}),
+        },
+      },
+      { new: true }
+    );
+
+    if (!job) {
+      return res.status(404).json({ message: 'Job not found' });
+    }
+
+    res.status(200).json({ job });
+  } catch (error) {
+    console.error('Error in setJobNotApplied:', error);
+    res.status(500).json({ message: 'Error updating not-applied status' });
+  }
+};
+
+// DELETE /api/jobs/:id
+// Permanently reject/hide a job (only triggered from Not Applied folder)
+export const deleteJob = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const job = await Job.findByIdAndUpdate(
+      id,
+      {
+        $set: {
+          rejected: true,
+          active: false,
+          notApplied: false,
+          saved: false,
+          applied: false,
+        },
+      },
+      { new: true }
+    );
+
+    if (!job) {
+      return res.status(404).json({ message: 'Job not found' });
+    }
+
+    res.status(200).json({ message: 'Job deleted permanently' });
+  } catch (error) {
+    console.error('Error in deleteJob:', error);
+    res.status(500).json({ message: 'Error deleting job' });
   }
 };
 

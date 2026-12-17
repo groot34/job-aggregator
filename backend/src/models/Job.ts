@@ -11,6 +11,7 @@ export interface IJob extends Document {
   source: string;
   postedAt: Date;
   scrapedAt: Date;
+  firstScrapedAt?: Date;
   remote: boolean;
   salary?: string;
   tags: string[];
@@ -18,6 +19,9 @@ export interface IJob extends Document {
   saved: boolean;
   applied: boolean;
   appliedAt?: Date;
+  notApplied: boolean;
+  notAppliedAt?: Date;
+  rejected: boolean;
 }
 
 const JobSchema: Schema = new Schema({
@@ -31,6 +35,7 @@ const JobSchema: Schema = new Schema({
   source: { type: String, required: true },
   postedAt: { type: Date, required: true },
   scrapedAt: { type: Date, default: Date.now },
+  firstScrapedAt: { type: Date, default: Date.now, index: true },
   remote: { type: Boolean, default: false },
   salary: { type: String },
   tags: { type: [String], index: true },
@@ -38,7 +43,10 @@ const JobSchema: Schema = new Schema({
   saved: { type: Boolean, default: false, index: true },
   applied: { type: Boolean, default: false, index: true },
   appliedAt: { type: Date },
-});
+  notApplied: { type: Boolean, default: false, index: true },
+  notAppliedAt: { type: Date },
+  rejected: { type: Boolean, default: false, index: true },
+}, { timestamps: true });
 
 // Composite index for deduplication safety
 JobSchema.index({ title: 1, company: 1 }, { unique: false }); 
