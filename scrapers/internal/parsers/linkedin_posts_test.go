@@ -1,6 +1,8 @@
 package parsers
 
 import (
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -51,5 +53,32 @@ func TestParseLinkedInPostHTML(t *testing.T) {
 	}
 	if job.CompanyLogo != "https://media.licdn.com/dms/image/avatar.jpg" {
 		t.Fatalf("unexpected logo: %q", job.CompanyLogo)
+	}
+}
+
+type serperMockRT struct{}
+
+func (s *serperMockRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := `{"organic":[
+		{"link":"https://www.linkedin.com/posts/om-ashish-soni_hiring-activity-7539325424762253312-A7YI?utm_source=share"},
+		{"link":"https://www.linkedin.com/jobs/view/12345"}
+	]}`
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     make(http.Header),
+		Request:    req,
+	}, nil
+}
+
+func TestDiscoverViaSerper(t *testing.T) {
+	client := &http.Client{Transport: &serperMockRT{}}
+	urls := discoverViaSerper(client, "test-key", []string{`site:linkedin.com/posts "hiring"`})
+	if len(urls) != 1 {
+		t.Fatalf("expected 1 linkedin post URL, got %d: %v", len(urls), urls)
+	}
+	want := "https://www.linkedin.com/posts/om-ashish-soni_hiring-activity-7539325424762253312-A7YI"
+	if urls[0] != want {
+		t.Fatalf("got %q, want %q", urls[0], want)
 	}
 }

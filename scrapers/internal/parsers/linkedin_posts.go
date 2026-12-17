@@ -1,11 +1,13 @@
 package parsers
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -122,6 +124,72 @@ func (p *LinkedInPostsParser) Parse(arg string) ([]models.Job, error) {
 }
 
 func discoverLinkedInPostURLs(client *http.Client, queries []string) []string {
+	if serperKey := strings.TrimSpace(os.Getenv("SERPER_API_KEY")); serperKey != "" {
+		return discoverViaSerper(client, serperKey, queries)
+	}
+	return discoverViaDuckDuckGoLite(client, queries)
+}
+
+type serperSearchResponse struct {
+	Organic []struct {
+		Link string `json:"link"`
+	} `json:"organic"`
+}
+
+func discoverViaSerper(client *http.Client, apiKey string, queries []string) []string {
+	seen := make(map[string]bool)
+	var urls []string
+
+	for _, q := range queries {
+		payload, err := json.Marshal(map[string]any{
+			"q":   q,
+			"gl":  "in",
+			"tbs": "qdr:w",
+			"num": 20,
+		})
+		if err != nil {
+			continue
+		}
+
+		req, err := http.NewRequest(http.MethodPost, "https://google.serper.dev/search", bytes.NewReader(payload))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("X-API-KEY", apiKey)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			fmt.Printf("⚠️ Serper search failed (%d) for query: %s\n", resp.StatusCode, q)
+			continue
+		}
+
+		var parsed serperSearchResponse
+		if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+			continue
+		}
+		for _, item := range parsed.Organic {
+			link := strings.TrimSpace(item.Link)
+			if !strings.Contains(link, "linkedin.com/posts/") && !strings.Contains(link, "linkedin.com/feed/update/") {
+				continue
+			}
+			clean := cleanLinkedInURL(link)
+			if !seen[clean] {
+				seen[clean] = true
+				urls = append(urls, clean)
+			}
+		}
+	}
+
+	return urls
+}
+
+func discoverViaDuckDuckGoLite(client *http.Client, queries []string) []string {
 	seen := make(map[string]bool)
 	var urls []string
 
