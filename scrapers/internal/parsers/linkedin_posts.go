@@ -125,10 +125,14 @@ func (p *LinkedInPostsParser) Parse(arg string) ([]models.Job, error) {
 
 func discoverLinkedInPostURLs(client *http.Client, queries []string) []string {
 	if serperKey := strings.TrimSpace(os.Getenv("SERPER_API_KEY")); serperKey != "" {
-		return discoverViaSerper(client, serperKey, queries)
+		if urls := discoverViaSerper(client, serperKey, queries); len(urls) > 0 {
+			return urls
+		}
 	}
 	if firecrawlKey := strings.TrimSpace(os.Getenv("FIRECRAWL_API_KEY")); firecrawlKey != "" {
-		return discoverViaFirecrawl(client, firecrawlKey, queries)
+		if urls := discoverViaFirecrawl(client, firecrawlKey, queries); len(urls) > 0 {
+			return urls
+		}
 	}
 	return discoverViaDuckDuckGoLite(client, queries)
 }
@@ -207,7 +211,7 @@ func discoverViaSerper(client *http.Client, apiKey string, queries []string) []s
 			"q":   q,
 			"gl":  "in",
 			"tbs": "qdr:w",
-			"num": 20,
+			"num": 10,
 		})
 		if err != nil {
 			continue
