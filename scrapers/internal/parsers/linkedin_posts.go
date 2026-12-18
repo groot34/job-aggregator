@@ -53,15 +53,20 @@ var (
 	postActivityIDRe = regexp.MustCompile(`activity-(\d+)`)
 )
 
-func (p *LinkedInPostsParser) Parse(arg string) ([]models.Job, error) {
-	fmt.Println("🔌 Fetching hiring posts from LinkedIn...")
-
-	queries := []string{
+// DefaultLinkedInPostQueries returns the search queries used to discover public hiring posts.
+func DefaultLinkedInPostQueries() []string {
+	return []string{
 		`site:linkedin.com/posts "hiring" "software" "fresher"`,
 		`site:linkedin.com/posts "hiring" "SDE" ("0-2" OR "0-1" OR "fresher")`,
 		`site:linkedin.com/posts "hiring" ("software engineer" OR "software developer") ("0-2" OR "intern" OR "fresher") "india"`,
 		`site:linkedin.com/posts "hiring" ("backend" OR "frontend" OR "full stack") ("fresher" OR "0-2" OR "intern") "india"`,
 	}
+}
+
+func (p *LinkedInPostsParser) Parse(arg string) ([]models.Job, error) {
+	fmt.Println("🔌 Fetching hiring posts from LinkedIn...")
+
+	queries := DefaultLinkedInPostQueries()
 
 	client := &http.Client{Timeout: 15 * time.Second}
 	postURLs := discoverLinkedInPostURLs(client, queries)
@@ -125,40 +130,43 @@ func (p *LinkedInPostsParser) Parse(arg string) ([]models.Job, error) {
 
 func discoverLinkedInPostURLs(client *http.Client, queries []string) []string {
 	if serperKey := strings.TrimSpace(os.Getenv("SERPER_API_KEY")); serperKey != "" {
-		if urls := discoverViaSerper(client, serperKey, queries); len(urls) > 0 {
+		if urls := DiscoverViaSerper(client, serperKey, queries); len(urls) > 0 {
 			return urls
 		}
 	}
 	if firecrawlKey := strings.TrimSpace(os.Getenv("FIRECRAWL_API_KEY")); firecrawlKey != "" {
-		if urls := discoverViaFirecrawl(client, firecrawlKey, queries); len(urls) > 0 {
+		if urls := DiscoverViaFirecrawl(client, firecrawlKey, queries); len(urls) > 0 {
 			return urls
 		}
 	}
 	return discoverViaDuckDuckGoLite(client, queries)
 }
 
-type firecrawlSearchResponse struct {
-	Success bool `json:"success"`
-	Data    []struct {
-		URL string `json:"url"`
-	} `json:"data"`
+type firecrawlSearchItem struct {
+	URL string `json:"url"`
 }
 
-func discoverViaFirecrawl(client *http.Client, apiKey string, queries []string) []string {
+type firecrawlSearchResponse struct {
+	Success bool            `json:"success"`
+	Data    json.RawMessage `json:"data"`
+}
+
+// DiscoverViaFirecrawl searches for public LinkedIn hiring post URLs using the Firecrawl v2 Search API.
+func DiscoverViaFirecrawl(client *http.Client, apiKey string, queries []string) []string {
 	seen := make(map[string]bool)
 	var urls []string
 
 	for _, q := range queries {
 		payload, err := json.Marshal(map[string]any{
 			"query": q,
-			"limit": 20,
+			"limit": 10,
 			"tbs":   "qdr:w",
 		})
 		if err != nil {
 			continue
 		}
 
-		req, err := http.NewRequest(http.MethodPost, "https://api.firecrawl.dev/v1/search", bytes.NewReader(payload))
+		req, err := http.NewRequest(http.MethodPost, "https://api.firecrawl.dev/v2/search", bytes.NewReader(payload))
 		if err != nil {
 			continue
 		}
@@ -180,7 +188,18 @@ func discoverViaFirecrawl(client *http.Client, apiKey string, queries []string) 
 		if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
 			continue
 		}
-		for _, item := range parsed.Data {
+
+		var items []firecrawlSearchItem
+		if err := json.Unmarshal(parsed.Data, &items); err != nil {
+			var v2Data struct {
+				Web []firecrawlSearchItem `json:"web"`
+			}
+			if err2 := json.Unmarshal(parsed.Data, &v2Data); err2 == nil {
+				items = v2Data.Web
+			}
+		}
+
+		for _, item := range items {
 			link := strings.TrimSpace(item.URL)
 			if !strings.Contains(link, "linkedin.com/posts/") && !strings.Contains(link, "linkedin.com/feed/update/") {
 				continue
@@ -202,7 +221,8 @@ type serperSearchResponse struct {
 	} `json:"organic"`
 }
 
-func discoverViaSerper(client *http.Client, apiKey string, queries []string) []string {
+// DiscoverViaSerper searches for public LinkedIn hiring post URLs using the Serper.dev Google Search API.
+func DiscoverViaSerper(client *http.Client, apiKey string, queries []string) []string {
 	seen := make(map[string]bool)
 	var urls []string
 

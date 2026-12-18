@@ -73,7 +73,7 @@ func (s *serperMockRT) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestDiscoverViaSerper(t *testing.T) {
 	client := &http.Client{Transport: &serperMockRT{}}
-	urls := discoverViaSerper(client, "test-key", []string{`site:linkedin.com/posts "hiring"`})
+	urls := DiscoverViaSerper(client, "test-key", []string{`site:linkedin.com/posts "hiring"`})
 	if len(urls) != 1 {
 		t.Fatalf("expected 1 linkedin post URL, got %d: %v", len(urls), urls)
 	}
@@ -100,7 +100,7 @@ func (f *firecrawlMockRT) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestDiscoverViaFirecrawl(t *testing.T) {
 	client := &http.Client{Transport: &firecrawlMockRT{}}
-	urls := discoverViaFirecrawl(client, "fc-test-key", []string{`site:linkedin.com/posts "hiring"`})
+	urls := DiscoverViaFirecrawl(client, "fc-test-key", []string{`site:linkedin.com/posts "hiring"`})
 	if len(urls) != 1 {
 		t.Fatalf("expected 1 linkedin post URL, got %d: %v", len(urls), urls)
 	}
