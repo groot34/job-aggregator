@@ -127,7 +127,69 @@ func discoverLinkedInPostURLs(client *http.Client, queries []string) []string {
 	if serperKey := strings.TrimSpace(os.Getenv("SERPER_API_KEY")); serperKey != "" {
 		return discoverViaSerper(client, serperKey, queries)
 	}
+	if firecrawlKey := strings.TrimSpace(os.Getenv("FIRECRAWL_API_KEY")); firecrawlKey != "" {
+		return discoverViaFirecrawl(client, firecrawlKey, queries)
+	}
 	return discoverViaDuckDuckGoLite(client, queries)
+}
+
+type firecrawlSearchResponse struct {
+	Success bool `json:"success"`
+	Data    []struct {
+		URL string `json:"url"`
+	} `json:"data"`
+}
+
+func discoverViaFirecrawl(client *http.Client, apiKey string, queries []string) []string {
+	seen := make(map[string]bool)
+	var urls []string
+
+	for _, q := range queries {
+		payload, err := json.Marshal(map[string]any{
+			"query": q,
+			"limit": 20,
+			"tbs":   "qdr:w",
+		})
+		if err != nil {
+			continue
+		}
+
+		req, err := http.NewRequest(http.MethodPost, "https://api.firecrawl.dev/v1/search", bytes.NewReader(payload))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			fmt.Printf("⚠️ Firecrawl search failed (%d) for query: %s\n", resp.StatusCode, q)
+			continue
+		}
+
+		var parsed firecrawlSearchResponse
+		if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+			continue
+		}
+		for _, item := range parsed.Data {
+			link := strings.TrimSpace(item.URL)
+			if !strings.Contains(link, "linkedin.com/posts/") && !strings.Contains(link, "linkedin.com/feed/update/") {
+				continue
+			}
+			clean := cleanLinkedInURL(link)
+			if !seen[clean] {
+				seen[clean] = true
+				urls = append(urls, clean)
+			}
+		}
+	}
+
+	return urls
 }
 
 type serperSearchResponse struct {

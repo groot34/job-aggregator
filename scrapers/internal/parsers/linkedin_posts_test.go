@@ -82,3 +82,30 @@ func TestDiscoverViaSerper(t *testing.T) {
 		t.Fatalf("got %q, want %q", urls[0], want)
 	}
 }
+
+type firecrawlMockRT struct{}
+
+func (f *firecrawlMockRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := `{"success":true,"data":[
+		{"url":"https://www.linkedin.com/posts/om-ashish-soni_hiring-activity-7539325424762253312-A7YI?utm_source=share"},
+		{"url":"https://www.linkedin.com/jobs/view/12345"}
+	]}`
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     make(http.Header),
+		Request:    req,
+	}, nil
+}
+
+func TestDiscoverViaFirecrawl(t *testing.T) {
+	client := &http.Client{Transport: &firecrawlMockRT{}}
+	urls := discoverViaFirecrawl(client, "fc-test-key", []string{`site:linkedin.com/posts "hiring"`})
+	if len(urls) != 1 {
+		t.Fatalf("expected 1 linkedin post URL, got %d: %v", len(urls), urls)
+	}
+	want := "https://www.linkedin.com/posts/om-ashish-soni_hiring-activity-7539325424762253312-A7YI"
+	if urls[0] != want {
+		t.Fatalf("got %q, want %q", urls[0], want)
+	}
+}
